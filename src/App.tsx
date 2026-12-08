@@ -3,6 +3,8 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
   Cancel01Icon,
+  CheckIcon,
+  ChevronDownIcon,
   Delete02Icon,
   Download02Icon,
   Menu01Icon,
@@ -15,7 +17,6 @@ import {
   GlassBadge,
   GlassButton,
   GlassCard,
-  GlassTabs,
 } from '@/components/liquid-glass'
 import { GlassDialog } from '@/components/liquid-glass/glass-dialog'
 import {
@@ -28,7 +29,6 @@ import {
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import {
   NotConfiguredError,
-  demoReply,
   fetchServerStatus,
   streamServerChat,
   titleFor,
@@ -40,7 +40,7 @@ const LS_SESSIONS = 'xingxing-ai:sessions:v1'
 const LS_MODE = 'xingxing-ai:mode:v1'
 const LS_DARK = 'xingxing-ai:dark:v1'
 
-type Selection = string // 'demo' 或服务端模型的 id
+type Selection = string // 服务端模型的 id；'' 表示还没选过
 
 const QUICK_PROMPTS = [
   { title: '帮我写邮件', desc: '主题、开头、结尾一次写好' },
@@ -62,7 +62,7 @@ function loadSessions(): ChatSession[] {
 
 function loadSelection(): Selection {
   const raw = localStorage.getItem(LS_MODE)
-  return raw ? raw : 'demo'
+  return raw ? raw : ''
 }
 
 function newSession(): ChatSession {
@@ -87,6 +87,7 @@ export default function App() {
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
+  const [modelPanelOpen, setModelPanelOpen] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -94,16 +95,20 @@ export default function App() {
 
   const active = sessions.find((s) => s.id === activeId) ?? null
   const messages: ChatMessage[] = active?.messages ?? []
-  // 服务端已接入模型时，访客可在站长配好的模型与演示之间切换；
-  // 否则一律演示。
+  // 服务端已接入模型时，访客在站长配好的模型之间切换；
+  // 没配模型时不提供演示回复，直接提示未接入。
   const serverModels = serverStatus?.models ?? []
   const serverReady = serverStatus?.configured === true && serverModels.length > 0
-  const effectiveSelection: Selection =
-    serverReady && selection !== 'demo' && serverModels.some((m) => m.id === selection)
-      ? selection
-      : 'demo'
+  const effectiveSelection: Selection | null =
+    serverReady
+      ? (serverModels.some((m) => m.id === selection)
+        ? selection
+        : serverModels[0].id)
+      : null
   const selectedLabel =
-    serverModels.find((m) => m.id === effectiveSelection)?.label ?? ''
+    effectiveSelection
+      ? (serverModels.find((m) => m.id === effectiveSelection)?.label ?? '')
+      : ''
 
   useEffect(() => {
     let alive = true
@@ -112,19 +117,17 @@ export default function App() {
       setServerStatus(status)
       if (status.configured && status.models.length > 0) {
         // 站长已接入模型：默认用第一个模型。
-        // 没存过、存的是演示、或存的模型已不在了，都切到第一个；
-        // 存的是有效模型 id 就保留。演示仍留在切换器里，
-        // 访客在当次打开中随时可以手动切回演示。
+        // 没存过、存的是演示（旧版残留）、或存的模型已不在了，
+        // 都切到第一个；存的是有效模型 id 就保留。
         const stored = localStorage.getItem(LS_MODE)
         if (
           stored === null ||
+          stored === '' ||
           stored === 'demo' ||
           !status.models.some((m) => m.id === stored)
         ) {
           setSelection(status.models[0].id)
         }
-      } else {
-        setSelection('demo')
       }
     })
     return () => {
@@ -144,6 +147,15 @@ export default function App() {
     localStorage.setItem(LS_DARK, dark ? '1' : '0')
     document.documentElement.classList.toggle('dark', dark)
   }, [dark])
+
+  useEffect(() => {
+    if (!modelPanelOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelPanelOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [modelPanelOpen])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -189,31 +201,14 @@ export default function App() {
     setSending(false)
   }
 
-  function playDemo(sessionId: string, assistantId: string, q: string) {
-    const full = demoReply(q)
-    let i = 0
-    // 每次多吐几个字、间隔放宽：每 tick 都重渲染整页玻璃，
-    // 低端设备上小步快跑反而更卡。
-    timerRef.current = window.setInterval(() => {
-      i = Math.min(full.length, i + 6)
-      const part = full.slice(0, i)
-      updateSession(sessionId, (s) => ({
-        ...s,
-        messages: s.messages.map((m) =>
-          m.id === assistantId ? { ...m, content: part } : m,
-        ),
-      }))
-      if (i >= full.length) {
-        if (timerRef.current !== null) window.clearInterval(timerRef.current)
-        timerRef.current = null
-        setSending(false)
-      }
-    }, 28)
-  }
-
   async function send(text: string) {
     const q = text.trim()
     if (!q || sending) return
+    // 没有可用真模型时不发演示回复，直接提示未接入。
+    if (!serverReady || !effectiveSelection) {
+      setError('管理员尚未接入模型')
+      return
+    }
     let session = active
     if (!session) {
       session = newSession()
@@ -231,11 +226,6 @@ export default function App() {
     setInput('')
     setError('')
     setSending(true)
-
-    if (effectiveSelection === 'demo') {
-      playDemo(sessionId, assistantMsg.id, q)
-      return
-    }
 
     const history = [
       ...session.messages,
@@ -262,10 +252,17 @@ export default function App() {
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       if (e instanceof NotConfiguredError) {
-        // 服务端尚未接入模型：回落到演示模式，并明确提示。
-        setSelection('demo')
-        setError('管理员尚未接入模型，已切换到演示模式')
-        playDemo(sessionId, assistantMsg.id, q)
+        // 服务端尚未接入模型：不回落演示，直接提示。
+        setError('管理员尚未接入模型')
+        updateSession(sessionId, (s) => ({
+          ...s,
+          messages: s.messages.map((m) =>
+            m.id === assistantMsg.id
+              ? { ...m, content: '调用失败：管理员尚未接入模型。' }
+              : m,
+          ),
+        }))
+        setSending(false)
         return
       }
       const msg = (e as Error).message || '调用失败，请稍后再试'
@@ -274,7 +271,7 @@ export default function App() {
         ...s,
         messages: s.messages.map((m) =>
           m.id === assistantMsg.id
-            ? { ...m, content: `调用失败：${msg}。请稍后再试，或先切回演示模式。` }
+            ? { ...m, content: `调用失败：${msg}。请稍后再试。` }
             : m,
         ),
       }))
@@ -284,22 +281,31 @@ export default function App() {
     setSending(false)
   }
 
-  const modeOptions = [
-    ...serverModels.map((m) => ({ value: m.id, label: m.label })),
-    { value: 'demo', label: '演示' },
-  ]
+  // 下拉面板只列服务端配好的模型，不再列演示。
+  const modelOptions = serverModels.map((m) => ({
+    value: m.id,
+    label: m.label,
+    model: m.model ?? m.id,
+  }))
 
-  const modeSwitch = serverReady ? (
-    <GlassTabs
-      aria-label="选择模型"
-      size="md"
-      options={modeOptions}
-      value={effectiveSelection}
-      onValueChange={(v) => setSelection(v)}
-    />
-  ) : (
-    <GlassBadge>演示</GlassBadge>
-  )
+  // 触发器：当前模型名 + 下箭头，点开拉出下拉面板（Gemini 式）；
+  // 没配模型时只显示未接入，不可点。
+  const modelTrigger =
+    serverReady && effectiveSelection ? (
+      <GlassButton
+        size="md"
+        aria-label="选择模型"
+        aria-expanded={modelPanelOpen}
+        aria-haspopup="dialog"
+        icon={<HugeiconsIcon icon={ChevronDownIcon} />}
+        iconPosition="end"
+        onClick={() => setModelPanelOpen((v) => !v)}
+      >
+        {selectedLabel}
+      </GlassButton>
+    ) : (
+      <GlassBadge>{serverStatus === null ? '正在确认…' : '尚未接入模型'}</GlassBadge>
+    )
 
   const sidebar = (
     <div className="flex h-full min-h-0 flex-col gap-3 p-3">
@@ -421,9 +427,9 @@ export default function App() {
               </h1>
               <p className="max-w-md text-sm leading-6 text-neutral-600 dark:text-neutral-300">
                 写邮件、排学习计划、做周末安排、润色通知都可以直接问。
-                {effectiveSelection === 'demo'
-                  ? '当前是演示模式，管理员尚未接入模型。'
-                  : '已连接模型，可以直接对话。'}
+                {effectiveSelection
+                  ? '已连接模型，可以直接对话。'
+                  : '管理员尚未接入模型，暂时无法对话。'}
               </p>
             </GlassCard>
             <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
@@ -518,11 +524,11 @@ export default function App() {
             </div>
           </GlassCard>
           <p className="mt-2 text-center text-xs text-neutral-500 dark:text-neutral-400">
-            {effectiveSelection === 'demo'
-              ? serverStatus === null
+            {effectiveSelection
+              ? `已连接 ${selectedLabel}`
+              : serverStatus === null
                 ? '正在确认模型状态…'
-                : '演示模式 · 不会产生费用 · 管理员尚未接入模型'
-              : `已连接 ${selectedLabel}`}
+                : '管理员尚未接入模型'}
             {error ? ` · ${error}` : ''}
           </p>
         </div>
@@ -548,7 +554,7 @@ export default function App() {
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-800 dark:text-neutral-100">
               {active?.title ?? '星星 AI'}
             </span>
-            {modeSwitch}
+            {modelTrigger}
           </header>
           {chatArea}
         </div>
@@ -569,7 +575,7 @@ export default function App() {
           </span>
         </header>
         <div className="nice-scroll flex shrink-0 justify-center overflow-x-auto px-3 pb-1">
-          {modeSwitch}
+          {modelTrigger}
         </div>
         {chatArea}
       </div>
@@ -586,6 +592,54 @@ export default function App() {
           <aside className="absolute inset-y-0 left-0 w-[85%] max-w-80 overflow-hidden border-r border-white/40 bg-white/80 backdrop-blur-xl dark:bg-neutral-900/90">
             {sidebar}
           </aside>
+        </div>
+      )}
+
+      {/* 模型下拉面板：点顶部模型名拉出，列服务端配好的模型 */}
+      {modelPanelOpen && serverReady && effectiveSelection && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="关闭模型选择"
+            className="absolute inset-0 cursor-pointer bg-black/40"
+            onClick={() => setModelPanelOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-label="选择模型"
+            className="absolute left-1/2 top-[4.5rem] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 md:top-20"
+          >
+            <GlassCard live className="p-2">
+              {modelOptions.map((m) => {
+                const selected = m.value === effectiveSelection
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      setSelection(m.value)
+                      setModelPanelOpen(false)
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                  >
+                    <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
+                      {selected ? <HugeiconsIcon icon={CheckIcon} /> : null}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-medium text-neutral-900 dark:text-white">
+                        {m.label}
+                      </span>
+                      <span className="block truncate text-xs text-neutral-500 dark:text-neutral-400">
+                        {m.model}
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
+            </GlassCard>
+          </div>
         </div>
       )}
 

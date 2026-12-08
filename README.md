@@ -6,14 +6,14 @@
 ## 访客怎么用
 
 打开网站就能直接聊天，不用填 Key、不用登录。
-顶部的模型切换器可以在站长已接入的模型与演示之间自由切换；
+点顶部的模型名会拉出下拉面板，在站长已接入的模型之间切换；
 模型背后的连接配置只能由站长在服务端配置，访客看不到 Key、
 改不了配置、不能自己接模型。
 
 ## 功能
 
 - 新建对话、历史记录（localStorage 持久化）、搜索历史、删除对话
-- 顶部切换模型：站长在服务端配置的模型 + 演示
+- 点模型名拉出下拉面板切换模型：只列站长在服务端配置的模型
   （访客切换模型时只把模型名传给服务端代理）
 - 服务端代理 `functions/api/chat.ts`：请求只调本站 `/api/chat`，
   由 Cloudflare Pages Functions 按模型名转发到对应上游
@@ -22,7 +22,7 @@
 - 网站模型列表是服务端每次从上游 `/models` 拉取展开的，喜鹊里加模型后
   网站下次打开就自动出现，不用再改环境变量；拉取失败时回落到
   环境变量里写死的那一项
-- 未配置模型时自动回落演示模式，并提示“管理员尚未接入模型”
+- 未配置模型时不提供演示回复，直接提示“管理员尚未接入模型”
 - 深色模式、装到桌面说明（PWA manifest 已内置）
 
 ## 站长接入模型（只写变量名，不写值）
@@ -75,7 +75,7 @@ Environment variables（Production），二选一：
 
 ```bash
 pnpm install
-pnpm dev      # 开发服务器（本地没有 Functions，/api/chat 不可用，走演示模式）
+pnpm dev      # 开发服务器（本地没有 Functions，/api/chat 不可用）
 pnpm build    # tsc + vite build，产物在 dist/
 pnpm preview  # 本地预览 dist/
 ```
@@ -87,7 +87,7 @@ pnpm preview  # 本地预览 dist/
 ## 目录
 
 - `src/App.tsx` — 全部界面：桌面双栏 / 手机顶栏+抽屉两套布局
-- `src/lib/chat.ts` — 演示回复、服务端状态查询、本站 `/api/chat` 流式调用
+- `src/lib/chat.ts` — 服务端状态查询、本站 `/api/chat` 流式调用
 - `functions/api/chat.ts` — Cloudflare Pages Functions 模型代理
   （GET 返回已配置模型列表；POST 按模型 id 转发上游）
 - `src/components/liquid-glass/` — 原库组件（勿改）
@@ -102,8 +102,8 @@ pnpm preview  # 本地预览 dist/
 
 - `pnpm build` 通过
 - Playwright 实测（脚本见 `../.verify/verify.mjs`，截图同目录）：
-  桌面 1440×900 与手机 390×844 均无横向溢出；新对话、模型切换、
-  输入框、发送、演示回复、手机抽屉均可用；访客界面无配置入口；
+  桌面 1440×900 与手机 390×844 均无横向溢出；新对话、模型下拉切换、
+  输入框、发送、手机抽屉均可用；未配置模型时显示未接入提示；访客界面无配置入口；
   控制台与页面零报错。
 - 服务端代理逻辑用 Node 直接测 `functions/api/chat.ts`：
   未配置时 GET 返回未配置、POST 返回 503；配好后按模型 id 转发，

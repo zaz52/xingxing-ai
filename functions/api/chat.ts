@@ -17,10 +17,10 @@
  *
  * 方式二（单模型）：AI_BASE_URL、AI_API_KEY、AI_MODEL 三个变量。
  *
- * GET  /api/chat  → { configured: boolean, models: [{ id, label }] }
+ * GET  /api/chat  → { configured: boolean, models: [{ id, label, model }] }
  *   每次先拿配置里每个模型的 Key 去调一次上游 `${baseUrl}/models`，
  *   把上游模型展开成可选项（见 expandModels）；拉取失败时回落到
- *   环境变量里写死的那一项，保证网站不断、演示兜底还在。
+ *   环境变量里写死的那一项，保证网站不断。
  * POST /api/chat  → { messages: [{ role, content }], model: "<id>" }，
  *                   流式转发到该模型对应的上游 SSE
  */
@@ -214,7 +214,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   return json(
     {
       configured: models.length > 0,
-      models: models.map((m) => ({ id: m.id, label: m.label })),
+      models: models.map((m) => ({ id: m.id, label: m.label, model: m.model })),
     },
     200,
   )
