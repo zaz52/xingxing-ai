@@ -8,16 +8,12 @@ import {
   Menu01Icon,
   PlusSignIcon,
   Search01Icon,
-  Settings02Icon,
   SparklesIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import { Field, FieldLabel } from '@ui-sdk/react/field'
 import {
   GlassBadge,
   GlassButton,
-  GlassButtonGroup,
-  GlassButtonGroupItem,
   GlassCard,
   GlassTabs,
 } from '@/components/liquid-glass'
@@ -29,28 +25,22 @@ import {
   GlassDialogFooter,
   GlassDialogTitle,
 } from '@/components/liquid-glass/glass-dialog'
-import { GlassInput } from '@/components/liquid-glass/glass-input'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import {
-  PROVIDERS,
-  defaultConfig,
+  NotConfiguredError,
   demoReply,
-  streamChatCompletion,
+  fetchServerStatus,
+  streamServerChat,
   titleFor,
   uid,
 } from '@/lib/chat'
-import type {
-  AppConfig,
-  ChatMessage,
-  ChatSession,
-  ProviderConfig,
-  ProviderId,
-} from '@/lib/chat'
+import type { ChatMessage, ChatSession, ServerStatus } from '@/lib/chat'
 
 const LS_SESSIONS = 'xingxing-ai:sessions:v1'
-const LS_CONFIG = 'xingxing-ai:config:v1'
-const LS_PROVIDER = 'xingxing-ai:provider:v1'
+const LS_MODE = 'xingxing-ai:mode:v1'
 const LS_DARK = 'xingxing-ai:dark:v1'
+
+type Selection = string // 'demo' 或服务端模型的 id
 
 const QUICK_PROMPTS = [
   { title: '帮我写邮件', desc: '主题、开头、结尾一次写好' },
@@ -70,21 +60,9 @@ function loadSessions(): ChatSession[] {
   }
 }
 
-function loadConfig(): AppConfig {
-  try {
-    const raw = localStorage.getItem(LS_CONFIG)
-    if (!raw) return defaultConfig()
-    return { ...defaultConfig(), ...(JSON.parse(raw) as Partial<AppConfig>) }
-  } catch {
-    return defaultConfig()
-  }
-}
-
-function loadProvider(): ProviderId {
-  const raw = localStorage.getItem(LS_PROVIDER)
-  return raw === 'magpie' || raw === 'gemini' || raw === 'openai' || raw === 'deepseek'
-    ? raw
-    : 'demo'
+function loadSelection(): Selection {
+  const raw = localStorage.getItem(LS_MODE)
+  return raw ? raw : 'demo'
 }
 
 function newSession(): ChatSession {
@@ -96,8 +74,8 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(
     () => loadSessions()[0]?.id ?? null,
   )
-  const [provider, setProvider] = useState<ProviderId>(loadProvider)
-  const [config, setConfig] = useState<AppConfig>(loadConfig)
+  const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
+  const [selection, setSelection] = useState<Selection>(loadSelection)
   const [dark, setDark] = useState<boolean>(() => {
     const raw = localStorage.getItem(LS_DARK)
     if (raw !== null) return raw === '1'
@@ -108,10 +86,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
-  const [editProvider, setEditProvider] = useState<ProviderId>('magpie')
-  const [draft, setDraft] = useState<ProviderConfig>(() => loadConfig().magpie)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -119,20 +94,50 @@ export default function App() {
 
   const active = sessions.find((s) => s.id === activeId) ?? null
   const messages: ChatMessage[] = active?.messages ?? []
-  const currentCfg = config[provider]
-  const connected = provider !== 'demo' && currentCfg.apiKey.trim() !== ''
+  // 服务端已接入模型时，访客可在站长配好的模型与演示之间切换；
+  // 否则一律演示。
+  const serverModels = serverStatus?.models ?? []
+  const serverReady = serverStatus?.configured === true && serverModels.length > 0
+  const effectiveSelection: Selection =
+    serverReady && selection !== 'demo' && serverModels.some((m) => m.id === selection)
+      ? selection
+      : 'demo'
+  const selectedLabel =
+    serverModels.find((m) => m.id === effectiveSelection)?.label ?? ''
+
+  useEffect(() => {
+    let alive = true
+    void fetchServerStatus().then((status) => {
+      if (!alive) return
+      setServerStatus(status)
+      if (status.configured && status.models.length > 0) {
+        // 站长已接入模型：没选过就默认用第一个模型；
+        // 选过演示就留在演示；选过的模型不在了就切回第一个。
+        const stored = localStorage.getItem(LS_MODE)
+        if (stored === null) {
+          setSelection(status.models[0].id)
+        } else if (
+          stored !== 'demo' &&
+          !status.models.some((m) => m.id === stored)
+        ) {
+          setSelection(status.models[0].id)
+        }
+      } else {
+        setSelection('demo')
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(LS_SESSIONS, JSON.stringify(sessions))
   }, [sessions])
 
   useEffect(() => {
-    localStorage.setItem(LS_CONFIG, JSON.stringify(config))
-  }, [config])
-
-  useEffect(() => {
-    localStorage.setItem(LS_PROVIDER, provider)
-  }, [provider])
+    localStorage.setItem(LS_MODE, selection)
+  }, [selection])
 
   useEffect(() => {
     localStorage.setItem(LS_DARK, dark ? '1' : '0')
@@ -183,6 +188,28 @@ export default function App() {
     setSending(false)
   }
 
+  function playDemo(sessionId: string, assistantId: string, q: string) {
+    const full = demoReply(q)
+    let i = 0
+    // 每次多吐几个字、间隔放宽：每 tick 都重渲染整页玻璃，
+    // 低端设备上小步快跑反而更卡。
+    timerRef.current = window.setInterval(() => {
+      i = Math.min(full.length, i + 6)
+      const part = full.slice(0, i)
+      updateSession(sessionId, (s) => ({
+        ...s,
+        messages: s.messages.map((m) =>
+          m.id === assistantId ? { ...m, content: part } : m,
+        ),
+      }))
+      if (i >= full.length) {
+        if (timerRef.current !== null) window.clearInterval(timerRef.current)
+        timerRef.current = null
+        setSending(false)
+      }
+    }, 28)
+  }
+
   async function send(text: string) {
     const q = text.trim()
     if (!q || sending) return
@@ -204,26 +231,8 @@ export default function App() {
     setError('')
     setSending(true)
 
-    if (provider === 'demo' || !connected) {
-      const full = demoReply(q)
-      let i = 0
-      // 每次多吐几个字、间隔放宽：每 tick 都重渲染整页玻璃，
-      // 低端设备上小步快跑反而更卡。
-      timerRef.current = window.setInterval(() => {
-        i = Math.min(full.length, i + 6)
-        const part = full.slice(0, i)
-        updateSession(sessionId, (s) => ({
-          ...s,
-          messages: s.messages.map((m) =>
-            m.id === assistantMsg.id ? { ...m, content: part } : m,
-          ),
-        }))
-        if (i >= full.length) {
-          if (timerRef.current !== null) window.clearInterval(timerRef.current)
-          timerRef.current = null
-          setSending(false)
-        }
-      }, 28)
+    if (effectiveSelection === 'demo') {
+      playDemo(sessionId, assistantMsg.id, q)
       return
     }
 
@@ -234,9 +243,9 @@ export default function App() {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      await streamChatCompletion(
-        currentCfg,
+      await streamServerChat(
         history,
+        effectiveSelection,
         (delta) => {
           updateSession(sessionId, (s) => ({
             ...s,
@@ -251,35 +260,45 @@ export default function App() {
       )
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
-      const msg = (e as Error).message || '调用失败，请检查连接设置'
+      if (e instanceof NotConfiguredError) {
+        // 服务端尚未接入模型：回落到演示模式，并明确提示。
+        setSelection('demo')
+        setError('管理员尚未接入模型，已切换到演示模式')
+        playDemo(sessionId, assistantMsg.id, q)
+        return
+      }
+      const msg = (e as Error).message || '调用失败，请稍后再试'
       setError(msg)
       updateSession(sessionId, (s) => ({
         ...s,
         messages: s.messages.map((m) =>
           m.id === assistantMsg.id
-            ? { ...m, content: `调用失败：${msg}。可以检查右上角「连接模型」里的地址、Key 与模型名，或先切回演示模式。` }
+            ? { ...m, content: `调用失败：${msg}。请稍后再试，或先切回演示模式。` }
             : m,
         ),
       }))
-    } finally {
       setSending(false)
+      return
     }
+    setSending(false)
   }
 
-  function openSettings(forProvider?: ProviderId) {
-    const p = forProvider ?? provider
-    setEditProvider(p)
-    setDraft({ ...config[p] })
-    setSettingsOpen(true)
-  }
+  const modeOptions = [
+    ...serverModels.map((m) => ({ value: m.id, label: m.label })),
+    { value: 'demo', label: '演示' },
+  ]
 
-  function saveSettings() {
-    setConfig((prev) => ({ ...prev, [editProvider]: { ...draft } }))
-    setSettingsOpen(false)
-  }
-
-  const providerOptions = PROVIDERS.map((p) => ({ value: p.id, label: p.label }))
-  const editPreset = PROVIDERS.find((p) => p.id === editProvider) ?? PROVIDERS[0]
+  const modeSwitch = serverReady ? (
+    <GlassTabs
+      aria-label="选择模型"
+      size="md"
+      options={modeOptions}
+      value={effectiveSelection}
+      onValueChange={(v) => setSelection(v)}
+    />
+  ) : (
+    <GlassBadge>演示</GlassBadge>
+  )
 
   const sidebar = (
     <div className="flex h-full min-h-0 flex-col gap-3 p-3">
@@ -371,22 +390,15 @@ export default function App() {
             size="md"
           />
         </div>
-        <GlassButtonGroup aria-label="设置与安装" className="w-full">
-          <GlassButtonGroupItem
-            aria-label="连接模型"
-            onClick={() => openSettings()}
-          >
-            <HugeiconsIcon icon={Settings02Icon} />
-            连接模型
-          </GlassButtonGroupItem>
-          <GlassButtonGroupItem
-            aria-label="装到桌面"
-            onClick={() => setInstallOpen(true)}
-          >
-            <HugeiconsIcon icon={Download02Icon} />
-            装到桌面
-          </GlassButtonGroupItem>
-        </GlassButtonGroup>
+        <GlassButton
+          size="md"
+          className="w-full"
+          icon={<HugeiconsIcon icon={Download02Icon} />}
+          iconPosition="start"
+          onClick={() => setInstallOpen(true)}
+        >
+          装到桌面
+        </GlassButton>
       </div>
     </div>
   )
@@ -408,9 +420,9 @@ export default function App() {
               </h1>
               <p className="max-w-md text-sm leading-6 text-neutral-600 dark:text-neutral-300">
                 写邮件、排学习计划、做周末安排、润色通知都可以直接问。
-                {connected
-                  ? '已连接模型，可以直接对话。'
-                  : '当前是演示模式，连接模型后可以获得真实回答。'}
+                {effectiveSelection === 'demo'
+                  ? '当前是演示模式，管理员尚未接入模型。'
+                  : '已连接模型，可以直接对话。'}
               </p>
             </GlassCard>
             <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
@@ -505,11 +517,11 @@ export default function App() {
             </div>
           </GlassCard>
           <p className="mt-2 text-center text-xs text-neutral-500 dark:text-neutral-400">
-            {provider === 'demo'
-              ? '演示模式 · 不会产生费用'
-              : connected
-                ? `已连接 ${PROVIDERS.find((p) => p.id === provider)?.label} · ${currentCfg.model}`
-                : `${PROVIDERS.find((p) => p.id === provider)?.label} 未填 Key · 先走演示回答，请在连接模型里填写`}
+            {effectiveSelection === 'demo'
+              ? serverStatus === null
+                ? '正在确认模型状态…'
+                : '演示模式 · 不会产生费用 · 管理员尚未接入模型'
+              : `已连接 ${selectedLabel}`}
             {error ? ` · ${error}` : ''}
           </p>
         </div>
@@ -535,21 +547,7 @@ export default function App() {
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-800 dark:text-neutral-100">
               {active?.title ?? '星星 AI'}
             </span>
-            <GlassTabs
-              aria-label="选择模型"
-              size="md"
-              options={providerOptions}
-              value={provider}
-              onValueChange={setProvider}
-            />
-            <GlassButton
-              size="md"
-              icon={<HugeiconsIcon icon={Settings02Icon} />}
-              iconPosition="start"
-              onClick={() => openSettings()}
-            >
-              连接模型
-            </GlassButton>
+            {modeSwitch}
           </header>
           {chatArea}
         </div>
@@ -568,22 +566,9 @@ export default function App() {
           <span className="min-w-0 flex-1 truncate text-base font-semibold">
             星星 AI
           </span>
-          <GlassButton
-            size="md"
-            className="w-10 !px-0"
-            icon={<HugeiconsIcon icon={Settings02Icon} />}
-            aria-label="连接模型"
-            onClick={() => openSettings()}
-          />
         </header>
-        <div className="nice-scroll shrink-0 overflow-x-auto px-3 pb-1">
-          <GlassTabs
-            aria-label="选择模型"
-            size="sm"
-            options={providerOptions}
-            value={provider}
-            onValueChange={setProvider}
-          />
+        <div className="nice-scroll flex shrink-0 justify-center overflow-x-auto px-3 pb-1">
+          {modeSwitch}
         </div>
         {chatArea}
       </div>
@@ -602,75 +587,6 @@ export default function App() {
           </aside>
         </div>
       )}
-
-      {/* 连接模型弹窗 */}
-      <GlassDialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <GlassDialogContent>
-          <GlassDialogTitle>连接模型</GlassDialogTitle>
-          <GlassDialogDescription>
-            Key 只保存在当前浏览器本地，不会上传。选一个提供方，填好地址、Key 与模型名后保存即可使用。
-          </GlassDialogDescription>
-          <div className="mt-4 flex flex-col gap-4">
-            <GlassTabs
-              aria-label="选择提供方"
-              size="md"
-              options={providerOptions}
-              value={editProvider}
-              onValueChange={(v) => {
-                setEditProvider(v)
-                setDraft({ ...config[v] })
-              }}
-            />
-            <p className="text-sm text-neutral-600 dark:text-neutral-300">
-              {editPreset.hint}
-            </p>
-            <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-              <Field name="baseUrl">
-                <FieldLabel>接口地址</FieldLabel>
-                <GlassInput
-                  size="lg"
-                  className="w-full"
-                  defaultValue={draft.baseUrl}
-                  placeholder={editPreset.defaults.baseUrl}
-                  onValueChange={(v) => setDraft((d) => ({ ...d, baseUrl: v }))}
-                />
-              </Field>
-              <Field name="apiKey">
-                <FieldLabel>Key</FieldLabel>
-                <GlassInput
-                  size="lg"
-                  type="password"
-                  className="w-full"
-                  defaultValue={draft.apiKey}
-                  placeholder="粘贴 Key，保存在本地浏览器"
-                  onValueChange={(v) => setDraft((d) => ({ ...d, apiKey: v }))}
-                />
-              </Field>
-              <Field name="model">
-                <FieldLabel>模型名</FieldLabel>
-                <GlassInput
-                  size="lg"
-                  className="w-full"
-                  defaultValue={draft.model}
-                  placeholder={editPreset.defaults.model}
-                  onValueChange={(v) => setDraft((d) => ({ ...d, model: v }))}
-                />
-              </Field>
-            </div>
-          </div>
-          <GlassDialogFooter>
-            <GlassDialogClose>取消</GlassDialogClose>
-            <GlassButton
-              size="md"
-              material="tinted"
-              className="bg-violet-600 text-white"
-              onClick={saveSettings}
-            >
-              保存
-            </GlassButton>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
 
       {/* 装到桌面弹窗 */}
       <GlassDialog open={installOpen} onOpenChange={setInstallOpen}>

@@ -1,63 +1,3 @@
-export type ProviderId = 'demo' | 'magpie' | 'gemini' | 'openai' | 'deepseek'
-
-export type ProviderConfig = {
-  baseUrl: string
-  apiKey: string
-  model: string
-}
-
-export type ProviderPreset = {
-  id: ProviderId
-  label: string
-  hint: string
-  defaults: ProviderConfig
-}
-
-export const PROVIDERS: ProviderPreset[] = [
-  {
-    id: 'demo',
-    label: '演示',
-    hint: '不用填 Key，直接体验界面与对话流程',
-    defaults: { baseUrl: '', apiKey: '', model: '演示模式' },
-  },
-  {
-    id: 'magpie',
-    label: '喜鹊',
-    hint: '本地喜鹊网关，OpenAI 兼容接口；本机地址仅本机可用',
-    defaults: {
-      baseUrl: 'http://127.0.0.1:3425/v1',
-      apiKey: '',
-      model: 'GLM-5.3-Flash',
-    },
-  },
-  {
-    id: 'gemini',
-    label: 'Gemini',
-    hint: 'Google AI Studio 免费 Key，走 OpenAI 兼容接口',
-    defaults: {
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-      apiKey: '',
-      model: 'gemini-2.5-flash',
-    },
-  },
-  {
-    id: 'openai',
-    label: 'GPT',
-    hint: 'OpenAI API Key，按量计费',
-    defaults: { baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o' },
-  },
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    hint: 'DeepSeek 开放平台 API Key',
-    defaults: {
-      baseUrl: 'https://api.deepseek.com/v1',
-      apiKey: '',
-      model: 'deepseek-chat',
-    },
-  },
-]
-
 export type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
@@ -71,12 +11,14 @@ export type ChatSession = {
   messages: ChatMessage[]
 }
 
-export type AppConfig = Record<ProviderId, ProviderConfig>
+export type ServerModelInfo = {
+  id: string
+  label: string
+}
 
-export function defaultConfig(): AppConfig {
-  const out = {} as AppConfig
-  for (const p of PROVIDERS) out[p.id] = { ...p.defaults }
-  return out
+export type ServerStatus = {
+  configured: boolean
+  models: ServerModelInfo[]
 }
 
 export function uid(): string {
@@ -106,45 +48,73 @@ export function demoReply(input: string): string {
   if (/学习|计划|复习|备考/.test(q)) {
     return `一份可执行的学习计划：\n\n1. 先定一个小目标，比如每天学 1 小时，连续 7 天\n2. 把大任务拆成每天能完成的一小块，写在纸上打勾\n3. 学 25 分钟休息 5 分钟，效率比硬撑 2 小时高\n4. 每周日晚上花 10 分钟复盘，调整下周的安排\n\n告诉我学什么、每天有多少时间，我可以帮你排一张具体的表。`
   }
-  return `这个问题我先用演示模式回答一下：\n\n「${q}」可以从三个角度想：先弄清目标是什么，再看手头有哪些办法，最后挑一个成本最低的先试试。\n\n如果想让回答更贴合实际情况，可以在右上角「连接模型」里填好接口地址和 Key，切换到喜鹊、Gemini、GPT 或 DeepSeek 后再问一次。也可以换个问法，比如让 AI 帮你写邮件、排学习计划、润色通知。`
+  return `这个问题我先用演示模式回答一下：\n\n「${q}」可以从三个角度想：先弄清目标是什么，再看手头有哪些办法，最后挑一个成本最低的先试试。\n\n如果想获得真实回答，请等管理员接入模型后，再问一次。也可以换个问法，比如让 AI 帮你写邮件、排学习计划、润色通知。`
 }
 
-type ApiMessage = { role: 'user' | 'assistant' | 'system'; content: string }
+type ApiMessage = { role: 'user' | 'assistant'; content: string }
 
-function normalizeBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '')
+/**
+ * 问服务端站长已接入哪些模型。任何异常都当作未配置，落回演示模式。
+ * 返回的只有模型 id 与名称，没有地址和 Key。
+ */
+export async function fetchServerStatus(): Promise<ServerStatus> {
+  try {
+    const res = await fetch('/api/chat', { method: 'GET' })
+    if (!res.ok) return { configured: false, models: [] }
+    const data = (await res.json()) as Partial<ServerStatus>
+    const models = Array.isArray(data.models)
+      ? data.models.filter(
+          (m): m is ServerModelInfo =>
+            typeof m === 'object' &&
+            m !== null &&
+            typeof (m as { id?: unknown }).id === 'string' &&
+            typeof (m as { label?: unknown }).label === 'string',
+        )
+      : []
+    return { configured: data.configured === true && models.length > 0, models }
+  } catch {
+    return { configured: false, models: [] }
+  }
+}
+
+export class NotConfiguredError extends Error {
+  constructor() {
+    super('管理员尚未接入模型')
+    this.name = 'NotConfiguredError'
+  }
 }
 
 /**
- * 走标准 OpenAI 兼容 /v1/chat/completions 流式调用。
- * onToken 收到增量文本；返回完整文本。失败时抛错，由调用方展示。
+ * 只调本站 /api/chat，并把访客选的模型 id 传给服务端代理，
+ * 由服务端按 id 转发到对应上游。前端不持有 Key、不直连上游。
+ * onToken 收到增量文本；返回完整文本。
  */
-export async function streamChatCompletion(
-  cfg: ProviderConfig,
+export async function streamServerChat(
   history: ApiMessage[],
+  modelId: string,
   onToken: (delta: string) => void,
   signal: AbortSignal,
 ): Promise<string> {
-  const url = `${normalizeBaseUrl(cfg.baseUrl)}/chat/completions`
-  const res = await fetch(url, {
+  const res = await fetch('/api/chat', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: cfg.model.trim(),
-      messages: history,
-      stream: true,
-      temperature: 0.7,
-    }),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: history, model: modelId }),
     signal,
   })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`接口返回 ${res.status}：${text.slice(0, 200) || '请检查地址、Key 与模型名'}`)
+  if (res.status === 503) {
+    const data = (await res.json().catch(() => null)) as {
+      error?: string
+    } | null
+    if (data?.error === 'not_configured') throw new NotConfiguredError()
+    throw new Error('管理员尚未接入模型')
   }
-  if (!res.body) throw new Error('接口没有返回数据流')
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as {
+      message?: string
+    } | null
+    throw new Error(data?.message || `请求失败（${res.status}），请稍后再试`)
+  }
+  if (!res.body) throw new Error('没有返回数据流，请稍后再试')
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let full = ''
@@ -174,6 +144,6 @@ export async function streamChatCompletion(
       }
     }
   }
-  if (!full) throw new Error('接口没有返回内容，请检查模型名是否正确')
+  if (!full) throw new Error('没有返回内容，请稍后再试')
   return full
 }

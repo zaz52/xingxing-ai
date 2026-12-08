@@ -3,14 +3,60 @@
 网页版智能对话助手：ChatGPT / Gemini 式聊天界面，桌面与手机两套布局，
 界面使用真正的 Liquid Glass 库（WebGL 折射玻璃）。
 
+## 访客怎么用
+
+打开网站就能直接聊天，不用填 Key、不用登录。
+顶部的模型切换器可以在站长已接入的模型与演示之间自由切换；
+模型背后的连接配置只能由站长在服务端配置，访客看不到 Key、
+改不了配置、不能自己接模型。
+
 ## 功能
 
 - 新建对话、历史记录（localStorage 持久化）、搜索历史、删除对话
-- 顶部切换模型：演示 / 喜鹊 / Gemini / GPT / DeepSeek
-- 连接模型设置：填接口地址 + Key + 模型名，走标准 OpenAI 兼容
-  `/v1/chat/completions` 流式调用；未配置时走演示模式
+- 顶部切换模型：站长在服务端配置的模型 + 演示
+  （访客切换模型时只把模型名传给服务端代理）
+- 服务端代理 `functions/api/chat.ts`：请求只调本站 `/api/chat`，
+  由 Cloudflare Pages Functions 按模型名转发到对应上游
+  OpenAI 兼容 `/v1/chat/completions` 流式接口；
+  Key 只存在 Cloudflare 环境变量里，不进浏览器、localStorage、代码和仓库
+- 未配置模型时自动回落演示模式，并提示“管理员尚未接入模型”
 - 深色模式、装到桌面说明（PWA manifest 已内置）
-- Key 只保存在当前浏览器本地，不上传、不进代码
+
+## 站长接入模型（只写变量名，不写值）
+
+Cloudflare Dashboard → Pages 项目 xingxing-ai → Settings →
+Environment variables（Production），二选一：
+
+**方式一（多模型，推荐）：`AI_MODELS`，JSON 数组**
+
+```json
+[
+  {
+    "id": "gemini",
+    "label": "Gemini",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "apiKey": "……",
+    "model": "gemini-2.5-flash"
+  },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek",
+    "baseUrl": "https://api.deepseek.com/v1",
+    "apiKey": "……",
+    "model": "deepseek-chat"
+  }
+]
+```
+
+`id` 是前端传给代理的模型标识（访客可见），`label` 是切换器上
+显示的名字；`baseUrl`、`apiKey`、`model` 只在服务端使用。
+也可以接喜鹊等 OpenAI 兼容网关：`baseUrl` 填网关地址，
+但必须是访客浏览器能直接连到的公网地址，本机 `127.0.0.1` 不行。
+
+**方式二（单模型）：`AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL` 三个变量。**
+
+改完环境变量后重新部署一次生效（改变量后点 Deployments → 重新部署，
+或推一次代码触发自动部署）。不要把 Key 写进代码、提交记录或聊天里。
 
 ## 技术栈
 
@@ -26,7 +72,7 @@
 
 ```bash
 pnpm install
-pnpm dev      # 开发服务器
+pnpm dev      # 开发服务器（本地没有 Functions，/api/chat 不可用，走演示模式）
 pnpm build    # tsc + vite build，产物在 dist/
 pnpm preview  # 本地预览 dist/
 ```
@@ -38,7 +84,9 @@ pnpm preview  # 本地预览 dist/
 ## 目录
 
 - `src/App.tsx` — 全部界面：桌面双栏 / 手机顶栏+抽屉两套布局
-- `src/lib/chat.ts` — 提供方预置、演示回复、流式调用
+- `src/lib/chat.ts` — 演示回复、服务端状态查询、本站 `/api/chat` 流式调用
+- `functions/api/chat.ts` — Cloudflare Pages Functions 模型代理
+  （GET 返回已配置模型列表；POST 按模型 id 转发上游）
 - `src/components/liquid-glass/` — 原库组件（勿改）
 - `public/manifest.webmanifest`、`public/icon.svg` — PWA 安装
 
@@ -51,6 +99,9 @@ pnpm preview  # 本地预览 dist/
 
 - `pnpm build` 通过
 - Playwright 实测（脚本见 `../.verify/verify.mjs`，截图同目录）：
-  桌面 1440×900 与手机 390×844 均无横向溢出；新对话、换模型、
-  输入框、发送、演示回复、连接模型弹窗、手机抽屉均可用；
+  桌面 1440×900 与手机 390×844 均无横向溢出；新对话、模型切换、
+  输入框、发送、演示回复、手机抽屉均可用；访客界面无配置入口；
   控制台与页面零报错。
+- 服务端代理逻辑用 Node 直接测 `functions/api/chat.ts`：
+  未配置时 GET 返回未配置、POST 返回 503；配好后按模型 id 转发，
+  模型名不对返回 400；上游 SSE 原样透传。
