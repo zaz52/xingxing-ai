@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* The Liquid Glass engine reads color-scheme to pick its tint:
+     "light dark" would make it render dark glass on a light page. */
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow-x: hidden;
+  font-family:
+    system-ui, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Backdrop the liquid glass bends: plain DOM radial-gradient blobs.
+   The kit's snapshot sees radial gradients (it does not see CSS filters,
+   masks, rotation or conic gradients), so the blobs are soft by gradient,
+   not by filter. */
+.backdrop-scene {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(60% 50% at 15% 10%, rgba(167, 139, 250, 0.55), transparent 70%),
+    radial-gradient(55% 45% at 85% 15%, rgba(244, 114, 182, 0.45), transparent 70%),
+    radial-gradient(50% 55% at 80% 85%, rgba(56, 189, 248, 0.45), transparent 70%),
+    radial-gradient(45% 45% at 15% 85%, rgba(251, 191, 36, 0.4), transparent 70%),
+    radial-gradient(40% 40% at 50% 50%, rgba(52, 211, 153, 0.35), transparent 70%),
+    linear-gradient(160deg, #f5f3ff 0%, #fdf2f8 45%, #eff6ff 100%);
+}
+
+.dark .backdrop-scene {
+  background:
+    radial-gradient(60% 50% at 15% 10%, rgba(124, 58, 237, 0.5), transparent 70%),
+    radial-gradient(55% 45% at 85% 15%, rgba(219, 39, 119, 0.4), transparent 70%),
+    radial-gradient(50% 55% at 80% 85%, rgba(2, 132, 199, 0.45), transparent 70%),
+    radial-gradient(45% 45% at 15% 85%, rgba(217, 119, 6, 0.35), transparent 70%),
+    radial-gradient(40% 40% at 50% 50%, rgba(5, 150, 105, 0.35), transparent 70%),
+    linear-gradient(160deg, #0f0a1e 0%, #1a0b26 45%, #081120 100%);
+}
+
+.blob {
+  position: absolute;
+  border-radius: 9999px;
+  animation: blob-drift 70s ease-in-out infinite alternate;
+}
+
+.blob-b {
+  animation-delay: -25s;
+  animation-duration: 85s;
+}
+
+.blob-c {
+  animation-delay: -50s;
+  animation-duration: 95s;
+}
+
+@keyframes blob-drift {
+  from {
+    transform: translate3d(-4%, -3%, 0);
+  }
+  to {
+    transform: translate3d(5%, 4%, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blob {
+    animation: none;
+  }
+}
+
+/* Thin scrollbars inside panels */
+.nice-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 113, 108, 0.45) transparent;
+}
+
+.nice-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.nice-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(120, 113, 108, 0.45);
+}
+
+/* iOS safe area for the mobile bottom composer */
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
