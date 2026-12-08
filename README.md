@@ -19,6 +19,9 @@
   由 Cloudflare Pages Functions 按模型名转发到对应上游
   OpenAI 兼容 `/v1/chat/completions` 流式接口；
   Key 只存在 Cloudflare 环境变量里，不进浏览器、localStorage、代码和仓库
+- 网站模型列表是服务端每次从上游 `/models` 拉取展开的，喜鹊里加模型后
+  网站下次打开就自动出现，不用再改环境变量；拉取失败时回落到
+  环境变量里写死的那一项
 - 未配置模型时自动回落演示模式，并提示“管理员尚未接入模型”
 - 深色模式、装到桌面说明（PWA manifest 已内置）
 

@@ -76,6 +76,9 @@ Environment variables → Production → Add variable，二选一：
 或改用 Gemini / DeepSeek 等公网接口。
 - 加好变量后要重新部署一次才生效：Deployments → 右上角
 Create deployment，或推一次代码触发自动部署。
+- 网站模型列表是服务端每次从上游 `/models` 拉取展开的，喜鹊里加模型后
+网站下次打开就自动出现，不用再改环境变量；拉取失败时回落到
+环境变量里写死的那一项。
 - 没配任何变量时，网站自动回落演示模式，
 并提示“管理员尚未接入模型”。
 

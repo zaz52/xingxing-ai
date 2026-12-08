@@ -111,13 +111,14 @@ export default function App() {
       if (!alive) return
       setServerStatus(status)
       if (status.configured && status.models.length > 0) {
-        // 站长已接入模型：没选过就默认用第一个模型；
-        // 选过演示就留在演示；选过的模型不在了就切回第一个。
+        // 站长已接入模型：默认用第一个模型。
+        // 没存过、存的是演示、或存的模型已不在了，都切到第一个；
+        // 存的是有效模型 id 就保留。演示仍留在切换器里，
+        // 访客在当次打开中随时可以手动切回演示。
         const stored = localStorage.getItem(LS_MODE)
-        if (stored === null) {
-          setSelection(status.models[0].id)
-        } else if (
-          stored !== 'demo' &&
+        if (
+          stored === null ||
+          stored === 'demo' ||
           !status.models.some((m) => m.id === stored)
         ) {
           setSelection(status.models[0].id)

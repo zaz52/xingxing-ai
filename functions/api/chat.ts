@@ -18,6 +18,9 @@
  * 方式二（单模型）：AI_BASE_URL、AI_API_KEY、AI_MODEL 三个变量。
  *
  * GET  /api/chat  → { configured: boolean, models: [{ id, label }] }
+ *   每次先拿配置里每个模型的 Key 去调一次上游 `${baseUrl}/models`，
+ *   把上游模型展开成可选项（见 expandModels）；拉取失败时回落到
+ *   环境变量里写死的那一项，保证网站不断、演示兜底还在。
  * POST /api/chat  → { messages: [{ role, content }], model: "<id>" }，
  *                   流式转发到该模型对应的上游 SSE
  */
@@ -96,8 +99,118 @@ function readModels(env: Env): ServerModel[] {
   return list
 }
 
+type ResolvedModel = ServerModel
+
+const MODELS_TIMEOUT_MS = 5000
+
+/** 上游 /models 的 OpenAI 兼容格式：{ data: [{ id }] }。格式不对返回空数组。 */
+function parseUpstreamModelIds(data: unknown): string[] {
+  if (typeof data !== 'object' || data === null) return []
+  const list = (data as { data?: unknown }).data
+  if (!Array.isArray(list)) return []
+  const ids: string[] = []
+  for (const item of list) {
+    if (typeof item === 'object' && item !== null) {
+      const id = (item as { id?: unknown }).id
+      if (typeof id === 'string' && id.trim()) ids.push(id.trim())
+    }
+  }
+  return [...new Set(ids)]
+}
+
+/** 用配置里的 Key 调一次上游 /models；任何失败都返回空数组，由调用方回落。
+ *  5 秒超时用“竞速拒绝 + abort”双保险：即使上游实现忽略 AbortSignal，
+ *  竞速的超时分支也会在 5 秒时拒绝，不让 GET 无限等下去。 */
+async function fetchUpstreamModelIds(base: ServerModel): Promise<string[]> {
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort()
+      reject(new Error('models timeout'))
+    }, MODELS_TIMEOUT_MS)
+  })
+  try {
+    const res = await Promise.race([
+      fetch(`${base.baseUrl}/models`, {
+        headers: { Authorization: `Bearer ${base.apiKey}` },
+        signal: controller.signal,
+      }),
+      timeout,
+    ])
+    if (!res.ok) return []
+    const data: unknown = await res.json().catch(() => null)
+    return parseUpstreamModelIds(data)
+  } catch {
+    return []
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
+  }
+}
+
+/**
+ * 把一个配置项展开成前端可见的模型列表。
+ * 上游拉取成功：配置里 model 对应的那一项排第一、label 保持配置 label，
+ * 其余上游模型按返回顺序排在其后，id 为 `配置id:上游模型id`、
+ * label 为上游模型 id。
+ * 拉取失败、超时、格式不对、没返回模型：一律回落到原来那一条配置项。
+ */
+async function expandModels(env: Env): Promise<ResolvedModel[]> {
+  const configured = readModels(env)
+  const out: ResolvedModel[] = []
+  for (const base of configured) {
+    const upstreamIds = await fetchUpstreamModelIds(base)
+    if (upstreamIds.length === 0) {
+      out.push(base)
+      continue
+    }
+    const ordered = [
+      base.model,
+      ...upstreamIds.filter((id) => id !== base.model),
+    ]
+    for (const uid of ordered) {
+      out.push({
+        id: `${base.id}:${uid}`,
+        label: uid === base.model ? base.label : uid,
+        baseUrl: base.baseUrl,
+        apiKey: base.apiKey,
+        model: uid,
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * 按前端传来的 id 找到对应的上游调用目标。
+ * `配置id:上游模型id`：用配置里的 baseUrl / apiKey、以上游模型 id 调上游；
+ * 没有冒号的配置 id：用配置里写死的那一项。
+ * 这样 GET 拉取失败回落到配置项时，前端传配置 id 也能正常调用，
+ * 不用等 GET 再拉一次上游。
+ */
+function resolveTarget(
+  configured: ServerModel[],
+  wantedId: string,
+): ResolvedModel | undefined {
+  const colon = wantedId.indexOf(':')
+  if (colon > 0) {
+    const base = configured.find((m) => m.id === wantedId.slice(0, colon))
+    if (!base) return undefined
+    const upstreamModel = wantedId.slice(colon + 1)
+    if (!upstreamModel) return undefined
+    return {
+      id: wantedId,
+      label: upstreamModel,
+      baseUrl: base.baseUrl,
+      apiKey: base.apiKey,
+      model: upstreamModel,
+    }
+  }
+  return configured.find((m) => m.id === wantedId)
+}
+
 export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const models = readModels(context.env)
+  const models = await expandModels(context.env)
   return json(
     {
       configured: models.length > 0,
@@ -126,7 +239,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const req = body as { messages?: unknown; model?: unknown }
   const wantedId = typeof req.model === 'string' ? req.model.trim() : ''
   const target =
-    models.find((m) => m.id === wantedId) ??
+    resolveTarget(models, wantedId) ??
     (models.length === 1 ? models[0] : undefined)
   if (!target) {
     return json({ error: 'bad_request', message: '没有这个模型' }, 400)
