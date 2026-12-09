@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
@@ -6,18 +7,20 @@ import {
   Cancel01Icon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   Copy01Icon,
   Delete02Icon,
   Download02Icon,
+  Edit02Icon,
   Globe02Icon,
   Menu01Icon,
   Mic01Icon,
   PlusSignIcon,
   Search01Icon,
   SparklesIcon,
-  StarIcon,
   VolumeHighIcon,
   VolumeMute01Icon,
+  ZapIcon,
 } from '@hugeicons/core-free-icons'
 import {
   GlassBadge,
@@ -35,8 +38,10 @@ import {
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { Markdown } from '@/components/Markdown'
 import {
+  EFFORT_LEVELS,
   NotConfiguredError,
   fetchServerStatus,
+  isEffortLevel,
   messageToApi,
   streamServerChat,
   titleFor,
@@ -58,6 +63,7 @@ import type { Attachment } from '@/lib/attachments'
 import type {
   ChatMessage,
   ChatSession,
+  EffortLevel,
   QuotaInfo,
   ServerStatus,
 } from '@/lib/chat'
@@ -66,15 +72,16 @@ const LS_SESSIONS = 'xingxing-ai:sessions:v1'
 const LS_MODE = 'xingxing-ai:mode:v1'
 const LS_DARK = 'xingxing-ai:dark:v1'
 const LS_VOICE = 'xingxing-ai:voice:v1'
+const LS_EFFORT = 'xingxing-ai:effort:v1'
+
+/** 思考等级三档文案：低/中/高 → 轻度/中度/深度。 */
+const EFFORT_LABELS: Record<EffortLevel, string> = {
+  low: '轻度',
+  medium: '中度',
+  high: '深度',
+}
 
 type Selection = string // 服务端模型的 id；'' 表示还没选过
-
-const QUICK_PROMPTS = [
-  { title: '帮我写邮件', desc: '主题、开头、结尾一次写好' },
-  { title: '做一份学习计划', desc: '每天 1 小时，7 天可执行' },
-  { title: '周末放松计划', desc: '两天安排，留出休息时间' },
-  { title: '润色会议通知', desc: '时间地点准备事项写清楚' },
-]
 
 function loadSessions(): ChatSession[] {
   try {
@@ -143,6 +150,14 @@ export default function App() {
   )
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [selection, setSelection] = useState<Selection>(loadSelection)
+  // 思考等级：低/中/高三档，默认中度；存 localStorage，换模型不重置。
+  const [effort, setEffort] = useState<EffortLevel>(() => {
+    const raw = localStorage.getItem(LS_EFFORT)
+    return isEffortLevel(raw) ? raw : 'medium'
+  })
+  useEffect(() => {
+    localStorage.setItem(LS_EFFORT, effort)
+  }, [effort])
   const [dark, setDark] = useState<boolean>(() => {
     const raw = localStorage.getItem(LS_DARK)
     if (raw !== null) return raw === '1'
@@ -153,8 +168,13 @@ export default function App() {
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // 桌面侧边栏是否收起（默认展开常驻）；手机上汉堡打开的是抽屉。
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
   const [modelPanelOpen, setModelPanelOpen] = useState(false)
+  // 面板里的模型列表是否展开：默认只显示当前模型行 + 思考等级滑块，
+  // 点当前模型行才展开列表（见图一/图二）。
+  const [listExpanded, setListExpanded] = useState(false)
   // 下拉面板相对触发器的位置（fixed 定位，打开时量出来）。
   const [panelPos, setPanelPos] = useState<{
     top: number
@@ -224,7 +244,31 @@ export default function App() {
   // dragenter/dragleave 会在子元素之间反复触发，用计数器防闪烁。
   const dragCounterRef = useRef(0)
 
-  const scrollRef = useRef<HTMLDivElement>(null)
+  // 对话区在桌面版和手机版各渲染了一次（另一版用 CSS 藏起来），共用一个
+  // scrollRef 时 ref 只会指到后挂载的那一个，桌面可见的那个永远滚不动，
+  // 这就是发完问题不跳到最新消息的原因。改成登记两个容器，滚动时两个
+  // 一起滚（藏起来的那个滚了也没影响）。
+  const scrollElsRef = useRef<Set<HTMLDivElement>>(new Set())
+  // 是否贴底跟随：用户自己往上划看历史时就不硬拽下来，划回底部附近再恢复。
+  const stickToBottomRef = useRef(true)
+  const prevActiveIdRef = useRef<string | null>(null)
+  const registerScrollEl = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    scrollElsRef.current.add(el)
+    return () => {
+      scrollElsRef.current.delete(el)
+    }
+  }, [])
+  function scrollChatToBottom() {
+    for (const el of scrollElsRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }
+  function onChatScroll(e: React.UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget
+    stickToBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  }
   const abortRef = useRef<AbortController | null>(null)
   const timerRef = useRef<number | null>(null)
 
@@ -391,10 +435,16 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize)
   }, [modelPanelOpen])
 
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages, sending])
+  // 新消息 / 流式输出时贴底跟随；用户划上去看历史时不硬拽下来，等他
+  // 划回底部附近（onChatScroll 恢复跟随）再跟；切对话时回到最新消息。
+  // useLayoutEffect 在绘制前跑，滚动不会先闪一下旧位置再跳。
+  useLayoutEffect(() => {
+    if (prevActiveIdRef.current !== activeId) {
+      prevActiveIdRef.current = activeId
+      stickToBottomRef.current = true
+    }
+    if (stickToBottomRef.current) scrollChatToBottom()
+  }, [messages, sending, activeId])
 
   useEffect(
     () => () => {
@@ -430,6 +480,15 @@ export default function App() {
     setActiveId(s.id)
     setDrawerOpen(false)
     setError('')
+  }
+
+  // 顶栏汉堡：桌面收起/展开常驻侧边栏，手机打开抽屉。
+  function toggleSidebar() {
+    if (window.matchMedia('(min-width: 768px)').matches) {
+      setSidebarCollapsed((v) => !v)
+    } else {
+      setDrawerOpen(true)
+    }
   }
 
   function stopGenerating() {
@@ -613,6 +672,8 @@ export default function App() {
       setError('管理员尚未接入模型')
       return
     }
+    // 发新问题：恢复贴底跟随，回答生成过程一直跟到最新一行。
+    stickToBottomRef.current = true
     let session = active
     if (!session) {
       session = newSession()
@@ -687,6 +748,7 @@ export default function App() {
         controller.signal,
         {
           search: searchOn,
+          effort,
           onSources: (sources) => {
             updateSession(sessionId, (s) => ({
               ...s,
@@ -743,11 +805,14 @@ export default function App() {
   // 触发器：当前模型名 + 下箭头，点开拉出下拉面板（Gemini 式）；
   // 按钮下方一条同样细的当前模型额度条（无额度数据时不显示）。
   // 没配模型时只显示未接入，不可点。
+  // 模型名很长时窄屏上截断显示，不把两边的按钮顶出屏幕：
+  // 外层 span 和按钮都能收缩，标签包一层 truncate。
   const modelTrigger =
     serverReady && effectiveSelection ? (
-      <span className="flex shrink-0 flex-col gap-1">
+      <span className="flex min-w-0 flex-col gap-1">
         <GlassButton
           size="md"
+          className="min-w-0 max-w-full !shrink overflow-hidden [&_[data-glass-in]]:min-w-0"
           aria-label="选择模型"
           aria-expanded={modelPanelOpen}
           aria-haspopup="dialog"
@@ -755,7 +820,7 @@ export default function App() {
           iconPosition="end"
           onClick={toggleModelPanel}
         >
-          {selectedLabel}
+          <span className="min-w-0 truncate">{`${selectedLabel} ${EFFORT_LABELS[effort]}`}</span>
         </GlassButton>
         <QuotaBar quota={quotaFor(selectedModelId)} compact />
       </span>
@@ -763,28 +828,40 @@ export default function App() {
       <GlassBadge>{serverStatus === null ? '正在确认…' : '尚未接入模型'}</GlassBadge>
     )
 
-  const sidebar = (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-3">
-      <div className="flex items-center gap-2 px-1 pt-1">
-        <span className="flex size-9 items-center justify-center rounded-full bg-violet-600 text-white">
-          <HugeiconsIcon icon={StarIcon} />
-        </span>
-        <span className="text-base font-semibold text-neutral-900 dark:text-white">
-          星星 AI
-        </span>
-        <GlassBadge>Beta</GlassBadge>
-      </div>
-
+  // 顶栏（Gemini 式，桌面和手机共用同一结构）：左边汉堡，中间当前模型，
+  // 右边发起新对话。桌面汉堡收起/展开侧边栏，手机汉堡打开抽屉。
+  const topBar = (
+    <header className="safe-top flex h-14 shrink-0 items-center gap-2 px-3">
       <GlassButton
         size="md"
-        material="tinted"
-        className="w-full bg-violet-600 text-white"
-        icon={<HugeiconsIcon icon={PlusSignIcon} />}
-        iconPosition="start"
+        className="w-10 shrink-0 !px-0"
+        icon={<HugeiconsIcon icon={Menu01Icon} />}
+        aria-label="打开或收起侧边栏"
+        onClick={toggleSidebar}
+      />
+      <div className="flex min-w-0 flex-1 justify-center">{modelTrigger}</div>
+      <GlassButton
+        size="md"
+        className="w-10 shrink-0 !px-0"
+        icon={<HugeiconsIcon icon={Edit02Icon} />}
+        aria-label="发起新对话"
+        onClick={startNewChat}
+      />
+    </header>
+  )
+
+  const sidebar = (
+    <div className="flex h-full min-h-0 flex-col gap-3 p-3">
+      <button
+        type="button"
+        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left text-sm font-medium text-neutral-900 outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:text-white dark:hover:bg-white/10"
         onClick={startNewChat}
       >
-        新对话
-      </GlassButton>
+        <span className="flex shrink-0 text-neutral-700 dark:text-neutral-200">
+          <HugeiconsIcon icon={Edit02Icon} />
+        </span>
+        发起新对话
+      </button>
 
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400">
@@ -798,6 +875,10 @@ export default function App() {
           className="h-10 w-full rounded-full border border-black/10 bg-white/60 pl-9 pr-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:border-white/10 dark:bg-white/10 dark:text-white"
         />
       </div>
+
+      <p className="px-2 pt-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+        全部
+      </p>
 
       <div className="nice-scroll min-h-0 flex-1 overflow-y-auto">
         {filtered.length === 0 ? (
@@ -876,41 +957,18 @@ export default function App() {
       onDrop={onDrop}
     >
       <div
-        ref={scrollRef}
+        ref={registerScrollEl}
+        onScroll={onChatScroll}
         className="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6"
       >
         {messages.length === 0 ? (
-          <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center gap-5 py-8">
-            <GlassCard live className="flex flex-col items-center gap-2 p-6 text-center">
-              <span className="flex size-12 items-center justify-center rounded-full bg-violet-600 text-white">
-                <HugeiconsIcon icon={SparklesIcon} />
-              </span>
-              <h1 className="text-xl font-semibold text-neutral-900 dark:text-white">
-                你好，今天想聊点什么？
-              </h1>
-              <p className="max-w-md text-sm leading-6 text-neutral-600 dark:text-neutral-300">
-                写邮件、排学习计划、做周末安排、润色通知都可以直接问。
-                {effectiveSelection
-                  ? '已连接模型，可以直接对话。'
-                  : '管理员尚未接入模型，暂时无法对话。'}
-              </p>
-            </GlassCard>
-            <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-              {QUICK_PROMPTS.map((q) => (
-                <GlassCard
-                  key={q.title}
-                  className="cursor-pointer p-4 text-left"
-                  onClick={() => void send(q.title)}
-                >
-                  <p className="text-sm font-medium text-neutral-900 dark:text-white">
-                    {q.title}
-                  </p>
-                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                    {q.desc}
-                  </p>
-                </GlassCard>
-              ))}
-            </div>
+          <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center gap-6 py-8">
+            <span className="flex items-center justify-center text-violet-500 dark:text-violet-400">
+              <HugeiconsIcon icon={SparklesIcon} size={64} />
+            </span>
+            <h1 className="text-center text-[28px] font-semibold leading-snug text-neutral-900 dark:text-white">
+              随时准备好，只等你需要
+            </h1>
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
@@ -1232,39 +1290,28 @@ export default function App() {
         }}
       />
 
-      {/* 桌面版：左栏历史 + 顶栏换模型 + 中间对话 */}
-      <div className="relative hidden h-full grid-cols-[280px_minmax(0,1fr)] md:grid">
-        <aside className="min-h-0 border-r border-white/40 bg-white/45 dark:border-white/10 dark:bg-black/25">
-          {sidebar}
-        </aside>
+      {/* 桌面版：左栏历史（汉堡可收起）+ 顶栏 + 中间对话 */}
+      <div
+        className={`relative hidden h-full md:grid ${
+          sidebarCollapsed
+            ? 'md:grid-cols-[minmax(0,1fr)]'
+            : 'md:grid-cols-[280px_minmax(0,1fr)]'
+        }`}
+      >
+        {!sidebarCollapsed && (
+          <aside className="min-h-0 border-r border-white/40 bg-white/45 dark:border-white/10 dark:bg-black/25">
+            {sidebar}
+          </aside>
+        )}
         <div className="flex min-h-0 min-w-0 flex-col">
-          <header className="safe-top flex h-14 shrink-0 items-center gap-2 px-4">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-800 dark:text-neutral-100">
-              {active?.title ?? '星星 AI'}
-            </span>
-            {modelTrigger}
-          </header>
+          {topBar}
           {chatArea}
         </div>
       </div>
 
-      {/* 手机版：顶栏 + 底部输入 + 侧边栏抽屉 */}
+      {/* 手机版：顶栏 + 中间对话 + 侧边栏抽屉 */}
       <div className="relative flex h-full flex-col md:hidden">
-        <header className="safe-top flex h-14 shrink-0 items-center gap-2 px-3">
-          <GlassButton
-            size="md"
-            className="w-10 !px-0"
-            icon={<HugeiconsIcon icon={Menu01Icon} />}
-            aria-label="打开历史记录"
-            onClick={() => setDrawerOpen(true)}
-          />
-          <span className="min-w-0 flex-1 truncate text-base font-semibold">
-            星星 AI
-          </span>
-        </header>
-        <div className="nice-scroll flex shrink-0 justify-center overflow-x-auto px-3 pb-1">
-          {modelTrigger}
-        </div>
+        {topBar}
         {chatArea}
       </div>
 
@@ -1311,34 +1358,116 @@ export default function App() {
             }
           >
             <GlassCard live className="max-h-[70vh] overflow-y-auto p-2">
-              {modelOptions.map((m) => {
-                const selected = m.value === effectiveSelection
-                return (
-                  <button
-                    key={m.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    onClick={() => {
-                      setSelection(m.value)
-                      setModelPanelOpen(false)
+              {/* 当前模型行：带 ⚡ 图标、思考等级和 > 箭头，点一下展开/收起
+                  下面的模型列表（见图一/图二）。 */}
+              <button
+                type="button"
+                aria-label="展开或收起模型列表"
+                aria-expanded={listExpanded}
+                onClick={() => setListExpanded((v) => !v)}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                  <HugeiconsIcon icon={ZapIcon} />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-neutral-900 dark:text-white">
+                  {selectedLabel}
+                </span>
+                <span className="shrink-0 rounded-lg bg-black/5 px-2 py-1 text-[13px] leading-4 text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
+                  {EFFORT_LABELS[effort]}
+                </span>
+                <span
+                  className={`flex shrink-0 text-neutral-400 transition-transform ${listExpanded ? 'rotate-90' : ''}`}
+                >
+                  <HugeiconsIcon icon={ChevronRightIcon} />
+                </span>
+              </button>
+
+              {/* 思考等级三档滑块：带圆点刻度、已选部分填充色、圆钮；
+                  拖动或点下面的档位名切换轻度/中度/深度。 */}
+              <div className="px-3 pb-1 pt-2">
+                <div className="relative">
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute left-[10px] top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                  />
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute left-1/2 top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                  />
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute right-[10px] top-1/2 size-1 translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={1}
+                    value={EFFORT_LEVELS.indexOf(effort)}
+                    onChange={(e) => {
+                      const next = EFFORT_LEVELS[Number(e.target.value)]
+                      if (next) setEffort(next)
                     }}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
-                  >
-                    <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
-                      {selected ? <HugeiconsIcon icon={CheckIcon} /> : null}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-medium text-neutral-900 dark:text-white">
-                        {m.label}
-                      </span>
-                      <span className="mt-1.5 block">
-                        <QuotaBar quota={quotaFor(m.model)} />
-                      </span>
-                    </span>
-                  </button>
-                )
-              })}
+                    aria-label="思考等级"
+                    className="effort-slider relative w-full"
+                    style={
+                      {
+                        '--effort-pct': `${(EFFORT_LEVELS.indexOf(effort) / 2) * 100}%`,
+                      } as CSSProperties
+                    }
+                  />
+                </div>
+                <div className="mt-1 flex justify-between">
+                  {EFFORT_LEVELS.map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      aria-label={`思考等级${EFFORT_LABELS[lv]}`}
+                      aria-pressed={effort === lv}
+                      onClick={() => setEffort(lv)}
+                      className={`text-[11px] leading-4 ${effort === lv ? 'font-medium text-neutral-900 dark:text-white' : 'text-neutral-500 dark:text-neutral-400'}`}
+                    >
+                      {EFFORT_LABELS[lv]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 模型列表：默认收起，点上面当前模型行展开；
+                  第一项就是默认第一个模型，不另造“推荐模型集”概念。 */}
+              {listExpanded && (
+                <div className="mt-1 border-t border-black/5 pt-1 dark:border-white/10">
+                  {modelOptions.map((m) => {
+                    const selected = m.value === effectiveSelection
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          setSelection(m.value)
+                          setModelPanelOpen(false)
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                      >
+                        <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
+                          {selected ? <HugeiconsIcon icon={CheckIcon} /> : null}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[15px] font-medium text-neutral-900 dark:text-white">
+                            {m.label}
+                          </span>
+                          <span className="mt-1.5 block">
+                            <QuotaBar quota={quotaFor(m.model)} />
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </GlassCard>
           </div>
         </div>

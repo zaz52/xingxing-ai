@@ -110,3 +110,63 @@ body {
 .safe-top {
   padding-top: max(0.75rem, env(safe-area-inset-top));
 }
+
+/* 思考等级三档滑块（模型面板里）：细圆角轨道、已选部分蓝色填充、
+   白色圆钮带阴影；--effort-pct 由 React 按当前档位设置（0/50/100%）。
+   轨道未填充部分用 currentColor 混色，浅色深色模式都看得清。 */
+.effort-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+.effort-slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #3b82f6 0 var(--effort-pct, 50%),
+    color-mix(in srgb, currentColor 15%, transparent) var(--effort-pct, 50%) 100%
+  );
+}
+.effort-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -6px;
+  border: none;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.3),
+    0 0 0 1px rgba(0, 0, 0, 0.06);
+  cursor: pointer;
+}
+.effort-slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+.effort-slider::-moz-range-progress {
+  height: 8px;
+  border-radius: 9999px;
+  background: #3b82f6;
+}
+.effort-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.3),
+    0 0 0 1px rgba(0, 0, 0, 0.06);
+  cursor: pointer;
+}
+.effort-slider:focus-visible {
+  outline: 2px solid #3291ff;
+  outline-offset: 2px;
+  border-radius: 9999px;
+}

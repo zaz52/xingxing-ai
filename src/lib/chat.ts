@@ -1,3 +1,12 @@
+/** 思考等级（低/中/高），服务端以 reasoning_effort 发给上游。 */
+export type EffortLevel = 'low' | 'medium' | 'high'
+
+export const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high']
+
+export function isEffortLevel(v: unknown): v is EffortLevel {
+  return v === 'low' || v === 'medium' || v === 'high'
+}
+
 export type ChatImage = {
   name: string
   /** 展示用缩略图 data URL；发给模型时用压缩后的全尺寸图（见 Attachment.dataUrl）。 */
@@ -165,6 +174,7 @@ export async function streamServerChat(
   signal: AbortSignal,
   opts?: {
     search?: boolean
+    effort?: EffortLevel
     onSources?: (sources: { title: string; url: string }[]) => void
   },
 ): Promise<string> {
@@ -175,6 +185,7 @@ export async function streamServerChat(
       messages: history,
       model: modelId,
       search: opts?.search === true,
+      ...(opts?.effort ? { effort: opts.effort } : {}),
     }),
     signal,
   })

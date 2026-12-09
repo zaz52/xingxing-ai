@@ -31,7 +31,11 @@
  *   resetsAt / unlimited；额度拿不到时 quotas 为空数组，不影响模型列表。
  *   searchConfigured 恒为 true：联网检索免费免 Key，不用配任何东西。
  * POST /api/chat  → { messages: [{ role, content }], model: "<id>",
- *                     search?: boolean }，流式转发到该模型对应的上游 SSE。
+ *                     search?: boolean, effort?: "low"|"medium"|"high" }，
+ *   流式转发到该模型对应的上游 SSE。
+ *   effort 是思考等级：以 reasoning_effort 发给上游
+ *   /chat/completions；有些模型不支持这个参数，上游报 400 时
+ *   去掉参数自动重试一次，不带 effort 的老请求照常工作。
  *   content 可以是字符串，也可以是 OpenAI 格式的数组
  *   ([{type:"text",text},{type:"image_url",image_url:{url:"data:image/..."}}])，
  *   数组原样转发给上游。图片只在请求里转发，不存服务端、不写数据库。
@@ -1512,8 +1516,20 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '请求格式不正确' }, 400)
   }
 
-  const req = body as { messages?: unknown; model?: unknown; search?: unknown }
+  const req = body as {
+    messages?: unknown
+    model?: unknown
+    search?: unknown
+    effort?: unknown
+  }
   const wantedId = typeof req.model === 'string' ? req.model.trim() : ''
+  // 思考等级（低/中/高）：只认 low/medium/high 三个值，其他值当作没传，
+  // 老请求不带 effort 照常工作。
+  const effortRaw = typeof req.effort === 'string' ? req.effort.trim() : ''
+  const effort =
+    effortRaw === 'low' || effortRaw === 'medium' || effortRaw === 'high'
+      ? effortRaw
+      : undefined
   const target =
     resolveTarget(models, wantedId) ??
     (models.length === 1 ? models[0] : undefined)
@@ -1575,22 +1591,36 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     }
   }
 
-  let upstream: Response
-  try {
-    upstream = await fetch(`${target.baseUrl}/chat/completions`, {
+  // 调上游 /chat/completions：带上思考等级 reasoning_effort。
+  // 有些模型不支持这个参数，上游报 400 时去掉参数重试一次，
+  // 不要因为加了参数就把原来能用的模型调挂了。
+  const buildUpstreamBody = (withEffort: boolean) => {
+    const b: Record<string, unknown> = {
+      model: target.model,
+      messages: upstreamMessages,
+      stream: true,
+      temperature: 0.7,
+    }
+    if (withEffort && effort) b.reasoning_effort = effort
+    return b
+  }
+  const callUpstream = (withEffort: boolean) =>
+    fetch(`${target.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${target.apiKey}`,
       },
-      body: JSON.stringify({
-        model: target.model,
-        messages: upstreamMessages,
-        stream: true,
-        temperature: 0.7,
-      }),
+      body: JSON.stringify(buildUpstreamBody(withEffort)),
       signal: context.request.signal,
     })
+
+  let upstream: Response
+  try {
+    upstream = await callUpstream(true)
+    if (!upstream.ok && upstream.status === 400 && effort) {
+      upstream = await callUpstream(false)
+    }
   } catch {
     return json({ error: 'upstream_error', message: '上游接口暂时无法访问' }, 502)
   }
