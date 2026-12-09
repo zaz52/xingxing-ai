@@ -1,7 +1,17 @@
+export type ChatImage = {
+  name: string
+  /** 展示用缩略图 data URL；发给模型时用压缩后的全尺寸图（见 Attachment.dataUrl）。 */
+  dataUrl: string
+}
+
 export type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
   content: string
+  /** 用户消息里的图片（缩略图），发出去后在对话里展示。 */
+  images?: ChatImage[]
+  /** 用户消息里带的文本文件，只记文件名，内容只发给模型那一次。 */
+  files?: { name: string }[]
 }
 
 export type ChatSession = {
@@ -13,14 +23,30 @@ export type ChatSession = {
 
 export type ServerModelInfo = {
   id: string
+  /** 直接显示的上游模型名（如 copilot/auto），不再用配置 label。 */
   label: string
-  /** 上游模型名（如下拉面板第二行显示的 copilot/auto），仅作展示用。 */
+  /** 上游模型名（与 label 相同，仅作展示用）。 */
   model?: string
+}
+
+/** 服务端返回的某 provider 额度（喜鹊 /v1/magpie/quotas?kept=1 的安全字段）。 */
+export type QuotaInfo = {
+  /** provider 名，也是模型 id 里 "/" 前面的那段（如 copilot）。 */
+  provider: string
+  plan?: string
+  /** 剩余百分比 0–100；不限量或拿不到时为 null。 */
+  remaining: number | null
+  /** 上游给的额度文本，如 "1.2k / 3k"。 */
+  display?: string
+  resetsAt?: string
+  unlimited: boolean
 }
 
 export type ServerStatus = {
   configured: boolean
   models: ServerModelInfo[]
+  /** 额度数据；拿不到时为空数组，前端不显示假数字。 */
+  quotas: QuotaInfo[]
 }
 
 export function uid(): string {
@@ -32,16 +58,48 @@ export function titleFor(text: string): string {
   return t.length > 18 ? `${t.slice(0, 18)}…` : t || '新的对话'
 }
 
-type ApiMessage = { role: 'user' | 'assistant'; content: string }
+export type ApiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+export type ApiMessage = {
+  role: 'user' | 'assistant'
+  /** 纯文字用字符串；带图片时用 OpenAI 格式的 content 数组。 */
+  content: string | ApiContentPart[]
+}
 
 /**
- * 问服务端站长已接入哪些模型。任何异常都当作未配置。
- * 返回的只有模型 id、名称与上游模型名，没有地址和 Key。
+ * 把一条本地消息转成发给服务端的格式：有图片时用 content 数组
+ * （文字 part + 每张图一个 image_url part），没有图片时用字符串。
+ * fullImages 不为空时用它代替消息里存的缩略图（刚发的那条消息
+ * 用压缩后的全尺寸图，历史消息用缩略图即可）。
+ */
+export function messageToApi(
+  m: ChatMessage,
+  fullImages?: ChatImage[],
+): ApiMessage {
+  const images = fullImages ?? m.images ?? []
+  if (images.length === 0) {
+    return { role: m.role, content: m.content }
+  }
+  const parts: ApiContentPart[] = []
+  if (m.content.trim() !== '') {
+    parts.push({ type: 'text', text: m.content })
+  }
+  for (const img of images) {
+    parts.push({ type: 'image_url', image_url: { url: img.dataUrl } })
+  }
+  return { role: m.role, content: parts }
+}
+
+/**
+ * 问服务端站长已接入哪些模型、额度还剩多少。任何异常都当作未配置。
+ * 返回的只有模型 id、名称、上游模型名和额度安全字段，没有地址和 Key。
  */
 export async function fetchServerStatus(): Promise<ServerStatus> {
   try {
     const res = await fetch('/api/chat', { method: 'GET' })
-    if (!res.ok) return { configured: false, models: [] }
+    if (!res.ok) return { configured: false, models: [], quotas: [] }
     const data = (await res.json()) as Partial<ServerStatus>
     const models = Array.isArray(data.models)
       ? data.models.filter(
@@ -54,9 +112,30 @@ export async function fetchServerStatus(): Promise<ServerStatus> {
               typeof (m as { model?: unknown }).model === 'string'),
         )
       : []
-    return { configured: data.configured === true && models.length > 0, models }
+    const quotas = Array.isArray(data.quotas)
+      ? data.quotas.filter(
+          (q): q is QuotaInfo =>
+            typeof q === 'object' &&
+            q !== null &&
+            typeof (q as { provider?: unknown }).provider === 'string' &&
+            ((q as { remaining?: unknown }).remaining === null ||
+              typeof (q as { remaining?: unknown }).remaining === 'number') &&
+            typeof (q as { unlimited?: unknown }).unlimited === 'boolean' &&
+            (typeof (q as { plan?: unknown }).plan === 'undefined' ||
+              typeof (q as { plan?: unknown }).plan === 'string') &&
+            (typeof (q as { display?: unknown }).display === 'undefined' ||
+              typeof (q as { display?: unknown }).display === 'string') &&
+            (typeof (q as { resetsAt?: unknown }).resetsAt === 'undefined' ||
+              typeof (q as { resetsAt?: unknown }).resetsAt === 'string'),
+        )
+      : []
+    return {
+      configured: data.configured === true && models.length > 0,
+      models,
+      quotas,
+    }
   } catch {
-    return { configured: false, models: [] }
+    return { configured: false, models: [], quotas: [] }
   }
 }
 

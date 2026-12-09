@@ -17,10 +17,17 @@
  *
  * 方式二（单模型）：AI_BASE_URL、AI_API_KEY、AI_MODEL 三个变量。
  *
- * GET  /api/chat  → { configured: boolean, models: [{ id, label, model }] }
+ * GET  /api/chat  → { configured: boolean, models: [{ id, label, model }],
+ *                     quotas: [{ provider, plan, remaining, display,
+ *                                 resetsAt, unlimited }] }
  *   每次先拿配置里每个模型的 Key 去调一次上游 `${baseUrl}/models`，
- *   把上游模型展开成可选项（见 expandModels）；拉取失败时回落到
- *   环境变量里写死的那一项，保证网站不断。
+ *   把上游模型展开成可选项（见 expandModels）；展开项的 label 就是
+ *   上游模型 id 本身，不再用配置里的 label。拉取失败时回落到
+ *   环境变量里写死的那一项，label 用配置里的模型名。
+ *   同时用同一把 Key 调一次 `${baseUrl}/magpie/quotas?kept=1`
+ *   （baseUrl 本身已含 /v1；kept=1 读上次额度读数，不每次问厂商），
+ *   每个 provider 只取第一个可用 window 的 remaining / display /
+ *   resetsAt / unlimited；额度拿不到时 quotas 为空数组，不影响模型列表。
  * POST /api/chat  → { messages: [{ role, content }], model: "<id>" }，
  *                   流式转发到该模型对应的上游 SSE
  */
@@ -99,9 +106,39 @@ function readModels(env: Env): ServerModel[] {
   return list
 }
 
-type ResolvedModel = ServerModel
-
 const MODELS_TIMEOUT_MS = 5000
+
+/** 带 5 秒超时的上游 GET（Bearer 鉴权），任何失败都返回 null。
+ *  超时用“竞速拒绝 + abort”双保险：即使上游实现忽略 AbortSignal，
+ *  竞速的超时分支也会在 5 秒时拒绝，不让 GET 无限等下去。 */
+async function fetchJsonWithTimeout(
+  url: string,
+  apiKey: string,
+): Promise<unknown | null> {
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort()
+      reject(new Error('upstream timeout'))
+    }, MODELS_TIMEOUT_MS)
+  })
+  try {
+    const res = await Promise.race([
+      fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
+      }),
+      timeout,
+    ])
+    if (!res.ok) return null
+    return await res.json().catch(() => null)
+  } catch {
+    return null
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
+  }
+}
 
 /** 上游 /models 的 OpenAI 兼容格式：{ data: [{ id }] }。格式不对返回空数组。 */
 function parseUpstreamModelIds(data: unknown): string[] {
@@ -118,50 +155,122 @@ function parseUpstreamModelIds(data: unknown): string[] {
   return [...new Set(ids)]
 }
 
-/** 用配置里的 Key 调一次上游 /models；任何失败都返回空数组，由调用方回落。
- *  5 秒超时用“竞速拒绝 + abort”双保险：即使上游实现忽略 AbortSignal，
- *  竞速的超时分支也会在 5 秒时拒绝，不让 GET 无限等下去。 */
+/** 用配置里的 Key 调一次上游 /models；任何失败都返回空数组，由调用方回落。 */
 async function fetchUpstreamModelIds(base: ServerModel): Promise<string[]> {
-  const controller = new AbortController()
-  let timeoutId: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      controller.abort()
-      reject(new Error('models timeout'))
-    }, MODELS_TIMEOUT_MS)
-  })
-  try {
-    const res = await Promise.race([
-      fetch(`${base.baseUrl}/models`, {
-        headers: { Authorization: `Bearer ${base.apiKey}` },
-        signal: controller.signal,
-      }),
-      timeout,
-    ])
-    if (!res.ok) return []
-    const data: unknown = await res.json().catch(() => null)
-    return parseUpstreamModelIds(data)
-  } catch {
-    return []
-  } finally {
-    if (timeoutId !== undefined) clearTimeout(timeoutId)
-  }
+  const data = await fetchJsonWithTimeout(`${base.baseUrl}/models`, base.apiKey)
+  return parseUpstreamModelIds(data)
+}
+
+type ProviderQuota = {
+  provider: string
+  plan?: string
+  /** 剩余百分比 0–100；不限量或拿不到时为 null。 */
+  remaining: number | null
+  /** 上游给的额度文本，如 "1.2k / 3k"。 */
+  display?: string
+  resetsAt?: string
+  unlimited: boolean
+}
+
+function asSafeString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
 
 /**
- * 把一个配置项展开成前端可见的模型列表。
- * 上游拉取成功：配置里 model 对应的那一项排第一、label 保持配置 label，
- * 其余上游模型按返回顺序排在其后，id 为 `配置id:上游模型id`、
- * label 为上游模型 id。
- * 拉取失败、超时、格式不对、没返回模型：一律回落到原来那一条配置项。
+ * 解析喜鹊额度接口返回：{ object: "list", data: [{ provider, plan,
+ *   windows: [{ remaining, display, resetsAt, unlimited }] }] }。
+ * 每个 provider 只取第一个可用 window（有 remaining 数字或 unlimited），
+ * 只保留 provider / plan / remaining / display / resetsAt / unlimited，
+ * 不返回 Key、账号等其他字段。格式不对返回空数组。
  */
-async function expandModels(env: Env): Promise<ResolvedModel[]> {
-  const configured = readModels(env)
+function parseQuotas(data: unknown): ProviderQuota[] {
+  if (typeof data !== 'object' || data === null) return []
+  const list = (data as { data?: unknown }).data
+  if (!Array.isArray(list)) return []
+  const out: ProviderQuota[] = []
+  for (const item of list) {
+    if (typeof item !== 'object' || item === null) continue
+    const entry = item as Record<string, unknown>
+    const provider = asSafeString(entry.provider)
+    if (!provider) continue
+    const windows = entry.windows
+    if (!Array.isArray(windows) || windows.length === 0) continue
+    const usable = windows.find(
+      (w): w is Record<string, unknown> =>
+        typeof w === 'object' &&
+        w !== null &&
+        (typeof (w as Record<string, unknown>).remaining === 'number' ||
+          (w as Record<string, unknown>).unlimited === true),
+    )
+    const win = usable ?? (windows[0] as Record<string, unknown>)
+    if (typeof win !== 'object' || win === null) continue
+    const unlimited = win.unlimited === true
+    const rawRemaining = win.remaining
+    const remaining =
+      typeof rawRemaining === 'number' && Number.isFinite(rawRemaining)
+        ? Math.max(0, Math.min(100, rawRemaining))
+        : null
+    if (!unlimited && remaining === null) continue
+    out.push({
+      provider,
+      plan: asSafeString(entry.plan),
+      remaining,
+      display: asSafeString(win.display),
+      resetsAt: asSafeString(win.resetsAt),
+      unlimited,
+    })
+  }
+  return out
+}
+
+/**
+ * 用配置里的 Key 调一次喜鹊额度接口。
+ * kept=1 读上次额度读数，不每次问厂商。任何失败都返回空数组，
+ * 由调用方当作“无额度数据”，不影响模型列表。
+ */
+async function fetchQuotas(base: ServerModel): Promise<ProviderQuota[]> {
+  // baseUrl 本身已含 /v1，所以额度接口是 /v1/magpie/quotas。
+  const data = await fetchJsonWithTimeout(
+    `${base.baseUrl}/magpie/quotas?kept=1`,
+    base.apiKey,
+  )
+  return parseQuotas(data)
+}
+
+/** 各配置项的额度并行拉取，失败的当作没有；同 provider 只保留第一条。 */
+async function fetchAllQuotas(
+  configured: ServerModel[],
+): Promise<ProviderQuota[]> {
+  const all = await Promise.all(configured.map((base) => fetchQuotas(base)))
+  const out: ProviderQuota[] = []
+  const seen = new Set<string>()
+  for (const q of all.flat()) {
+    if (!seen.has(q.provider)) {
+      seen.add(q.provider)
+      out.push(q)
+    }
+  }
+  return out
+}
+
+type ResolvedModel = ServerModel
+
+/**
+ * 把配置项展开成前端可见的模型列表。
+ * 上游拉取成功：配置里 model 对应的那一项排第一，其余上游模型按
+ * 返回顺序排在其后；每一项的 label 都是上游模型 id 本身，
+ * 不再用配置里的 label（配置 label 只作配置校验，不展示）。
+ * 拉取失败、超时、格式不对、没返回模型：一律回落到原来那一条
+ * 配置项，label 用配置里的模型名。
+ */
+async function expandModels(
+  configured: ServerModel[],
+): Promise<ResolvedModel[]> {
   const out: ResolvedModel[] = []
   for (const base of configured) {
     const upstreamIds = await fetchUpstreamModelIds(base)
     if (upstreamIds.length === 0) {
-      out.push(base)
+      out.push({ ...base, label: base.model })
       continue
     }
     const ordered = [
@@ -171,7 +280,7 @@ async function expandModels(env: Env): Promise<ResolvedModel[]> {
     for (const uid of ordered) {
       out.push({
         id: `${base.id}:${uid}`,
-        label: uid === base.model ? base.label : uid,
+        label: uid,
         baseUrl: base.baseUrl,
         apiKey: base.apiKey,
         model: uid,
@@ -206,15 +315,22 @@ function resolveTarget(
       model: upstreamModel,
     }
   }
-  return configured.find((m) => m.id === wantedId)
+  const found = configured.find((m) => m.id === wantedId)
+  return found ? { ...found, label: found.model } : undefined
 }
 
 export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const models = await expandModels(context.env)
+  const configured = readModels(context.env)
+  // 模型列表和额度并行拉取；额度失败不影响模型列表。
+  const [models, quotas] = await Promise.all([
+    expandModels(configured),
+    fetchAllQuotas(configured),
+  ])
   return json(
     {
       configured: models.length > 0,
       models: models.map((m) => ({ id: m.id, label: m.label, model: m.model })),
+      quotas,
     },
     200,
   )
