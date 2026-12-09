@@ -23,7 +23,6 @@ import {
   ZapIcon,
 } from '@hugeicons/core-free-icons'
 import {
-  GlassBadge,
   GlassButton,
   GlassCard,
 } from '@/components/liquid-glass'
@@ -176,10 +175,15 @@ export default function App() {
   // 点当前模型行才展开列表（见图一/图二）。
   const [listExpanded, setListExpanded] = useState(false)
   // 下拉面板相对触发器的位置（fixed 定位，打开时量出来）。
+  // 触发器在输入卡片工具栏里、靠近屏幕底部，面板往上弹，所以位置用
+  // bottom（面板底边到视口底边的距离）+ maxHeight 记；上方实在太窄
+  // 时才用 top 往下弹。
   const [panelPos, setPanelPos] = useState<{
-    top: number
+    top?: number
+    bottom?: number
     left: number
     width: number
+    maxHeight?: number
   } | null>(null)
   // 待发送的附件（图片已压缩、文本已读好），发出去后清空。
   const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -288,10 +292,6 @@ export default function App() {
     effectiveSelection
       ? (serverModels.find((m) => m.id === effectiveSelection)?.label ?? '')
       : ''
-  const selectedModelId =
-    serverModels.find((m) => m.id === effectiveSelection)?.model ??
-    effectiveSelection ??
-    ''
 
   // 模型 id 里 "/" 前面那段就是额度归属的 provider（如 copilot/auto → copilot）。
   const quotas = serverStatus?.quotas ?? []
@@ -388,8 +388,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [modelPanelOpen])
 
-  // 模型下拉面板：打开时量可见触发器的位置，面板贴在触发器正下方。
-  // 桌面和手机各渲染一个触发器（另一个 display:none），只量可见的那个。
+  // 模型下拉面板：打开时量可见触发器的位置，面板贴着触发器往上弹出
+  // （触发器在输入卡片工具栏里、靠近屏幕底部，往下弹会盖住输入框、
+  // 甚至出屏幕）。桌面和手机各渲染一个触发器（另一个 display:none），
+  // 只量可见的那个；量按钮本身的矩形，不量父容器。
   const measurePanel = () => {
     const btn = Array.from(
       document.querySelectorAll('button[aria-label="选择模型"]'),
@@ -398,17 +400,33 @@ export default function App() {
       return r.width > 0 && r.height > 0
     }) as HTMLElement | undefined
     if (!btn) return null
-    const wrap = (btn.parentElement as HTMLElement | null) ?? btn
-    const rect = wrap.getBoundingClientRect()
+    const rect = btn.getBoundingClientRect()
     const width = Math.min(416, window.innerWidth - 16)
     const left = Math.max(
       8,
       Math.min(rect.left, window.innerWidth - width - 8),
     )
-    return { top: rect.bottom + 8, left, width }
+    const above = rect.top - 16
+    const below = window.innerHeight - rect.bottom - 16
+    // 上方空间够就往上弹（面板底边贴在触发器顶边上方 8px）；上方太窄
+    // （理论上不会，输入卡片在底部）才往下弹。
+    if (above >= 240 || above >= below) {
+      return {
+        bottom: window.innerHeight - rect.top + 8,
+        left,
+        width,
+        maxHeight: Math.min(window.innerHeight * 0.7, above),
+      }
+    }
+    return {
+      top: rect.bottom + 8,
+      left,
+      width,
+      maxHeight: Math.min(window.innerHeight * 0.7, below),
+    }
   }
 
-  // 打开面板前先量好位置再打开：面板第一帧就落在按钮正下方，
+  // 打开面板前先量好位置再打开：面板第一帧就落在触发器上方，
   // 不会先在左上角闪一下再跳过去（之前是先渲染、下一帧才量位置）。
   const toggleModelPanel = () => {
     if (!modelPanelOpen) {
@@ -802,33 +820,31 @@ export default function App() {
     model: m.model ?? m.id,
   }))
 
-  // 触发器：当前模型名 + 下箭头，点开拉出下拉面板（Gemini 式）；
-  // 按钮下方一条同样细的当前模型额度条（无额度数据时不显示）。
-  // 没配模型时只显示未接入，不可点。
-  // 模型名很长时窄屏上截断显示，不把两边的按钮顶出屏幕：
-  // 外层 span 和按钮都能收缩，标签包一层 truncate。
+  // 触发器：输入卡片工具栏最左边的模型 pill，显示当前模型名 + 思考等级
+  // + 下箭头，点开拉出模型面板；没配模型时只显示未接入，不可点。
+  // 模型名很长时截断显示，不把右边的按钮顶出屏幕（窄屏上最多 224px）。
   const modelTrigger =
     serverReady && effectiveSelection ? (
-      <span className="flex min-w-0 flex-col gap-1">
-        <GlassButton
-          size="md"
-          className="min-w-0 max-w-full !shrink overflow-hidden [&_[data-glass-in]]:min-w-0"
-          aria-label="选择模型"
-          aria-expanded={modelPanelOpen}
-          aria-haspopup="dialog"
-          icon={<HugeiconsIcon icon={ChevronDownIcon} />}
-          iconPosition="end"
-          onClick={toggleModelPanel}
-        >
-          <span className="min-w-0 truncate">{`${selectedLabel} ${EFFORT_LABELS[effort]}`}</span>
-        </GlassButton>
-        <QuotaBar quota={quotaFor(selectedModelId)} compact />
-      </span>
+      <GlassButton
+        size="sm"
+        className="min-w-0 max-w-56 !shrink overflow-hidden !px-3 [&_[data-glass-in]]:min-w-0"
+        aria-label="选择模型"
+        aria-expanded={modelPanelOpen}
+        aria-haspopup="dialog"
+        icon={<HugeiconsIcon icon={ChevronDownIcon} />}
+        iconPosition="end"
+        onClick={toggleModelPanel}
+      >
+        <span className="min-w-0 truncate">{`${selectedLabel} ${EFFORT_LABELS[effort]}`}</span>
+      </GlassButton>
     ) : (
-      <GlassBadge>{serverStatus === null ? '正在确认…' : '尚未接入模型'}</GlassBadge>
+      <span className="min-w-0 max-w-56 shrink-0 truncate px-1 text-[13px] text-neutral-500 dark:text-neutral-400">
+        {serverStatus === null ? '正在确认…' : '尚未接入模型'}
+      </span>
     )
 
-  // 顶栏（Gemini 式，桌面和手机共用同一结构）：左边汉堡，中间当前模型，
+  // 顶栏（Gemini 式，桌面和手机共用同一结构）：左边汉堡，中间静态站名
+  // “星星 AI”（不是按钮、点不开，模型选择在输入卡片工具栏里），
   // 右边发起新对话。桌面汉堡收起/展开侧边栏，手机汉堡打开抽屉。
   const topBar = (
     <header className="safe-top flex h-14 shrink-0 items-center gap-2 px-3">
@@ -839,7 +855,11 @@ export default function App() {
         aria-label="打开或收起侧边栏"
         onClick={toggleSidebar}
       />
-      <div className="flex min-w-0 flex-1 justify-center">{modelTrigger}</div>
+      <div className="flex min-w-0 flex-1 justify-center">
+        <span className="truncate text-[15px] font-semibold text-neutral-900 dark:text-white">
+          星星 AI
+        </span>
+      </div>
       <GlassButton
         size="md"
         className="w-10 shrink-0 !px-0"
@@ -1111,8 +1131,10 @@ export default function App() {
             </div>
           )}
           <GlassCard live className="p-2">
-            {/* 工具栏：联网、附件、拍照、播报，小号幽灵按钮，左对齐 */}
+            {/* 工具栏：最左是模型 pill（点开模型面板），后面是联网、附件、
+                拍照、播报，小号幽灵按钮，左对齐 */}
             <div className="mb-2 flex items-center gap-1.5 px-1 pt-1">
+              {modelTrigger}
               <GlassButton
                 size="sm"
                 material={searchOn ? 'tinted' : 'clear'}
@@ -1330,7 +1352,8 @@ export default function App() {
         </div>
       )}
 
-      {/* 模型下拉面板：点顶部模型名拉出，列服务端配好的模型 */}
+      {/* 模型下拉面板：点输入卡片工具栏里的模型 pill 拉出，往上弹，
+          列服务端配好的模型 */}
       {modelPanelOpen && serverReady && effectiveSelection && (
         <div className="fixed inset-0 z-50">
           <button
@@ -1346,12 +1369,17 @@ export default function App() {
             style={
               panelPos
                 ? {
-                    top: panelPos.top,
+                    ...(panelPos.top !== undefined
+                      ? { top: panelPos.top }
+                      : { bottom: panelPos.bottom }),
                     left: panelPos.left,
                     width: panelPos.width,
+                    ...(panelPos.maxHeight
+                      ? { maxHeight: panelPos.maxHeight }
+                      : {}),
                   }
                 : {
-                    top: 72,
+                    bottom: 120,
                     left: 8,
                     width: 'min(26rem, calc(100vw - 2rem))',
                   }
