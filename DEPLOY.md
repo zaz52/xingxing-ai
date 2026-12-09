@@ -89,24 +89,34 @@ Create deployment，或推一次代码触发自动部署。
 再发（最长边 ≤1568px、JPEG 0.85），文本文件（.txt/.md）最多取前
 20000 字拼进消息；一次最多 3 个附件；文件内容只随请求转发，不存服务端。
 - 联网搜索：免费免 Key，不用注册、不用配任何东西；输入框旁的地球
-  图标开关，默认关闭；开着发消息时服务端并行调 Google 新闻 RSS
-  （最多 5 条）、维基百科摘要、DuckDuckGo 即时答案，拼进 system
+  图标开关，默认关闭；开着发消息时服务端并行调 Google 新闻 RSS、
+  维基百科摘要、DuckDuckGo 即时答案，再加 Bing 新闻 RSS 作新闻兜底
+  （新闻共取最多 5 条，Google 优先、不足时 Bing 补齐），拼进 system
   提示让模型优先用检索结果回答，回答下方显示可点击的“来源”链接；
-  三路都查不到时正常回答，回答前加一句失败提示；开关关着时不做
+  四路都查不到时正常回答，回答前加一句失败提示；开关关着时不做
   任何检索。
 
 ## 联网搜索（免费免 Key）
 
-输入框旁的地球图标开关开着发消息时，服务端并行调三路免费免 Key
+输入框旁的地球图标开关开着发消息时，服务端并行调四路免费免 Key
 接口检索再让模型回答，不用注册、不用 Key、不用配环境变量：
 
-- Google 新闻 RSS（`news.google.com/rss/search`，最多 5 条）：最新新闻；
+- Google 新闻 RSS（`news.google.com/rss/search`）：最新新闻；
+- Bing 新闻 RSS（`bing.com/news/search?format=rss`）：新闻兜底，
+  新闻共取最多 5 条，Google 优先、不足时 Bing 补齐；
 - 维基百科摘要（`zh.wikipedia.org/api/rest_v1/page/summary`）：事实类问题；
 - DuckDuckGo 即时答案（`api.duckduckgo.com`）：摘要 + 相关主题。
 
+临时诊断端点 `GET /api/debug-search?q=<问题>`（`functions/api/debug-search.ts`）：
+直接在浏览器打开就能看清是哪一路在 Cloudflare 边缘被挡——返回每路的
+HTTP 状态码（`status`）、错误信息（`error`，如 `timeout` / `http 403`）、
+拿到条数（`count`）和首条标题（`sample`），外加 `failed` / `total`。
+例如：`https://ai.weiyiai.top/api/debug-search?q=%E4%BB%8A%E5%A4%A9%E6%9C%89%E4%BB%80%E4%B9%88%E6%96%B0%E9%97%BB`
+诊断完就删掉这个端点文件及本节说明，不要留在生产环境。
+
 注意：
 
-- 三路都查不到时按“检索失败”处理（正常回答 + 一句失败提示），
+- 四路都查不到时按“检索失败”处理（正常回答 + 一句失败提示），
   不让对话失败，不编假结果。
 - 覆盖范围：最新新闻和百科事实类查得好；一般网页内容（比如某个
   具体网站的页面）覆盖不如商业搜索引擎。
