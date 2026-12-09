@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AiImage01Icon,
   ArrowUp02Icon,
+  Book01Icon,
   Camera01Icon,
   Cancel01Icon,
   CheckIcon,
@@ -38,6 +39,7 @@ import {
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { Markdown } from '@/components/Markdown'
 import { ImagePage } from '@/components/ImagePage'
+import { PromptPage } from '@/components/PromptPage'
 import {
   EFFORT_LEVELS,
   NotConfiguredError,
@@ -169,8 +171,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  // 主内容区当前视图：聊天 / 做图（侧边栏“做图”入口切换）。
-  const [view, setView] = useState<'chat' | 'image'>('chat')
+  // 主内容区当前视图：聊天 / 做图 / 提示词（侧边栏入口切换）。
+  const [view, setView] = useState<'chat' | 'image' | 'prompts'>('chat')
   // 侧边栏“做图”点一次就加一：做图页内部的画图/做卡片 mode 状态
   // 在 ImagePage 里，view 已经是 image 时再点不会重挂载，必须靠这个
   // 信号把 mode 重置回画图页，否则在做卡片页点它没反应。
@@ -505,6 +507,15 @@ export default function App() {
     const s = newSession()
     setSessions((prev) => [s, ...prev])
     setActiveId(s.id)
+    setDrawerOpen(false)
+    setError('')
+  }
+
+  /** 提示词详情弹窗「发送到聊天」：完整提示词填进聊天输入框、切回聊天页。 */
+  function sendPromptToChat(text: string) {
+    stopSpeaking()
+    setInput(text)
+    setView('chat')
     setDrawerOpen(false)
     setError('')
   }
@@ -909,6 +920,24 @@ export default function App() {
           <HugeiconsIcon icon={AiImage01Icon} />
         </span>
         做图
+      </button>
+      <button
+        type="button"
+        className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left text-sm font-medium outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10 ${
+          view === 'prompts'
+            ? 'bg-violet-600/15 text-neutral-900 dark:bg-white/15 dark:text-white'
+            : 'text-neutral-900 dark:text-white'
+        }`}
+        onClick={() => {
+          stopSpeaking()
+          setView('prompts')
+          setDrawerOpen(false)
+        }}
+      >
+        <span className="flex shrink-0 text-neutral-700 dark:text-neutral-200">
+          <HugeiconsIcon icon={Book01Icon} />
+        </span>
+        提示词
       </button>
 
       <div className="relative">
@@ -1358,6 +1387,8 @@ export default function App() {
           {topBar}
           {view === 'image' ? (
             <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
+          ) : view === 'prompts' ? (
+            <PromptPage onSendToChat={sendPromptToChat} />
           ) : (
             chatArea
           )}
@@ -1369,6 +1400,8 @@ export default function App() {
         {topBar}
         {view === 'image' ? (
           <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
+        ) : view === 'prompts' ? (
+          <PromptPage onSendToChat={sendPromptToChat} />
         ) : (
           chatArea
         )}
