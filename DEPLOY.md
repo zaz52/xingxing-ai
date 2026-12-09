@@ -105,8 +105,10 @@ Create deployment，或推一次代码触发自动部署。
 
 - Google 新闻 RSS（`news.google.com/rss/search`）：最新新闻；问
   “今天有什么新闻”这类通用新闻问法时改调头条 RSS
-  （`news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans`），不带
-  关键词——按“今天”关键词搜会命中标题含“今天”的旧文章；
+  （`news.google.com/rss?hl=zh-CN&gl=CN`，不带 `ceid`），不带
+  关键词——按“今天”关键词搜会命中标题含“今天”的旧文章；头条
+  0 条时回落到关键词搜索 RSS，与 Bing 关键词搜索合并、按 pubDate
+  倒序取最新 5 条；
 - Bing 新闻 RSS（`bing.com/news/search?format=rss`）：新闻兜底，
   仍走关键词搜索；新闻共取最新 5 条，按发布时间（pubDate）倒序，
   Google 和 Bing 合并去重后排序；
@@ -148,10 +150,11 @@ Create deployment，或推一次代码触发自动部署。
   开关关着时不做任何检索。
 - 维基百科请求带浏览器级 User-Agent + `Accept: application/json`
   （2026-12-09 诊断：不带 UA 的请求从 Cloudflare 边缘被维基回 403）。
-- Google 新闻关键词搜索请求只留 `q/hl/gl` 参数（去掉了 `ceid`），
-  2026-12-09 诊断：带 `ceid` 的请求从 Cloudflare 边缘 5 秒无响应；
-  头条 RSS 按标准地址保留了 `ceid`，是否同样受影响以上线实测为准
-  （Google 超时时 Bing 关键词搜索仍会兜底）。
+- Google 新闻请求（关键词搜索和头条 RSS）只留 `q/hl/gl` 参数（都
+  去掉了 `ceid`）：2026-12-09 诊断发现带 `ceid` 的请求从 Cloudflare
+  边缘 5 秒无响应；2026-12-09 14:31 线上实测带 `ceid` 的头条 RSS
+  同样超时挂了，只剩 Bing 兜底 1 条旧闻，所以头条也去掉了 `ceid`，
+  并加了“头条 0 条时回落关键词搜索”的兜底。
 
 1. 同样先建空仓库并推送代码。
 2. Vercel Dashboard → Add New → Project → Import 该仓库，

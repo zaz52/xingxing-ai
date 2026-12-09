@@ -517,12 +517,12 @@ function googleNewsUrl(query: string): string {
   return `${GOOGLE_NEWS_URL}?q=${encodeURIComponent(query)}&hl=zh-CN&gl=CN`
 }
 
-/** Google 新闻头条 RSS：当日头条，不带关键词。
- *  注意：头条地址按标准形式带 ceid；2026-12-09 诊断曾发现带 ceid 的
- *  关键词搜索请求从 Cloudflare 边缘 5 秒无响应，头条地址是否同样
- *  受影响以上线实测为准（Google 超时时 Bing 关键词搜索仍会兜底）。 */
+/** Google 新闻头条 RSS：当日头条，不带关键词、不带 ceid。
+ *  2026-12-09 线上实测：带 ceid 的头条地址从 Cloudflare 边缘超时挂了
+ *  （此前带 ceid 的关键词搜索请求也 5 秒无响应），所以头条也不带 ceid；
+ *  头条 0 条时 googleNewsSearch 会回落到关键词搜索 RSS。 */
 function googleNewsHeadlineUrl(): string {
-  return `${GOOGLE_NEWS_HEADLINE_URL}?hl=zh-CN&gl=CN&ceid=CN:zh-Hans`
+  return `${GOOGLE_NEWS_HEADLINE_URL}?hl=zh-CN&gl=CN`
 }
 
 /** “今天有什么新闻”类通用新闻问法：问句里同时出现时间词
@@ -622,7 +622,10 @@ function rawSampleOf(text: string | null): string {
 
 /** Google 新闻 RSS：取最多 5 条（title、link、pubDate），8 秒超时。
  *  通用新闻问法（“今天有什么新闻”）调头条 RSS，不带关键词；
- *  其余问法走关键词搜索。 */
+ *  其余问法走关键词搜索。头条 0 条时（超时、失败或确实没条目）
+ *  回落到关键词搜索 RSS：2026-12-09 线上实测带 ceid 的头条从边缘
+ *  超时挂了，只剩 Bing 兜底 1 条旧闻；回落的关键词搜索结果与 Bing
+ *  关键词搜索在 runSearchSources 里合并、按 pubDate 倒序取最新 5 条。 */
 async function googleNewsSearch(
   query: string,
   headline = false,
@@ -638,8 +641,17 @@ async function googleNewsSearch(
     error: out.error,
     rawSample: rawSampleOf(out.text),
   }
-  if (!out.text) return { results: [], diag: { ...base, count: 0 } }
+  if (!out.text) {
+    // 头条没拿到正文（超时/失败）时回落到关键词搜索；关键词搜索
+    // 本身失败时不再递归，直接返回空（由调用方按降级处理）。
+    if (headline) return googleNewsSearch(query, false)
+    return { results: [], diag: { ...base, count: 0 } }
+  }
   const results = parseNewsRss(out.text, NEWS_COUNT)
+  if (headline && results.length === 0) {
+    // 头条 200 但 0 条时同样回落到关键词搜索。
+    return googleNewsSearch(query, false)
+  }
   return {
     results,
     diag: { ...base, count: results.length, sample: results[0]?.title },
@@ -1099,8 +1111,8 @@ function isWebResultRelevant(
  * 即时答案、Bing 新闻 RSS、Bing 网页抓取、DuckDuckGo lite 抓取六路
  * 并行调，Google 8 秒、其余各 5 秒超时；单路失败不影响其他路。
  * 通用新闻问法（“今天有什么新闻”）时 Google 改调头条 RSS（不带
- * 关键词，否则会命中标题含“今天”的旧文章），Bing 仍走关键词搜索
- * 兜底。新闻按 pubDate 倒序取最新 5 条（去重后），没有 pubDate 的
+ * 关键词、不带 ceid），头条 0 条时回落到 Google 关键词搜索 RSS；
+ * Bing 仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条（去重后），没有 pubDate 的
  * 排最后；网页类结果（DDG 即时答案、Bing 网页、DDG lite）先过
  * 相关性检查（标题/摘要/链接里至少出现一个问题内容关键词）再按
  * URL 去重，排在新闻、百科后面。六路都空时 failed=true，由调用方按
