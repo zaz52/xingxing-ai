@@ -149,7 +149,7 @@ export default function App() {
   // 待发送的附件（图片已压缩、文本已读好），发出去后清空。
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragOver, setDragOver] = useState(false)
-  // 联网检索开关：默认关闭；站长没配 Brave Key 时点开会提示，不启用。
+  // 联网检索开关：默认关闭；免费免 Key，点开直接用。
   const [searchOn, setSearchOn] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   // dragenter/dragleave 会在子元素之间反复触发，用计数器防闪烁。
@@ -383,12 +383,8 @@ export default function App() {
     setAttachments((prev) => prev.filter((a) => a.id !== id))
   }
 
-  /** 联网开关：站长没配 Key 时明确提示、不启用、不假装检索。 */
+  /** 联网开关：免费免 Key，直接开/关，不用配任何东西。 */
   function toggleSearch() {
-    if (!searchOn && serverStatus !== null && serverStatus.searchConfigured !== true) {
-      setError('管理员尚未配置联网搜索')
-      return
-    }
     setError('')
     setSearchOn((v) => !v)
   }

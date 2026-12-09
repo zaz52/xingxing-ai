@@ -29,24 +29,22 @@
  *   （baseUrl 本身已含 /v1；kept=1 读上次额度读数，不每次问厂商），
  *   每个 provider 只取第一个可用 window 的 remaining / display /
  *   resetsAt / unlimited；额度拿不到时 quotas 为空数组，不影响模型列表。
- *   searchConfigured 表示站长是否配了 BRAVE_SEARCH_API_KEY（联网检索）。
+ *   searchConfigured 恒为 true：联网检索免费免 Key，不用配任何东西。
  * POST /api/chat  → { messages: [{ role, content }], model: "<id>",
  *                     search?: boolean }，流式转发到该模型对应的上游 SSE。
  *   content 可以是字符串，也可以是 OpenAI 格式的数组
  *   ([{type:"text",text},{type:"image_url",image_url:{url:"data:image/..."}}])，
  *   数组原样转发给上游。图片只在请求里转发，不存服务端、不写数据库。
  *   单张图片 data URL 超过 10MB、或非 data:image/ 地址时整条请求报 400。
- *   search=true 时：先用最新一条用户消息调 Brave Search API 检索
- *   （GET https://api.search.brave.com/res/v1/web/search?q=…&count=5
- *   &freshness=pm，头 X-Subscription-Token: BRAVE_SEARCH_API_KEY，
- *   5 秒超时），把每条的 title / url / description 拼成上下文，
- *   以 system 消息插进发给上游的对话里，并要求模型优先用检索内容、
- *   过时信息以检索结果为准；来源列表（title + url）在流结束前以
- *   `data: {"sources":[...]}` 事件发给前端。没配 Key 时整条请求报 400
- *   （管理员尚未配置联网搜索），不编假结果。检索失败（超时、接口
- *   报错）时对话照常进行，流开头先发一句“联网检索失败，
- *   以下回答可能不是最新信息”作为回答前缀。search 关着时行为和
- *   现在完全一样，不调 Brave、不插上下文、不发 sources 事件。
+ *   search=true 时：先用最新一条用户消息并行调三路免费免 Key
+ *   接口检索（Google 新闻 RSS 最多 5 条、维基百科摘要、DuckDuckGo
+ *   即时答案），各 5 秒超时，单路失败不影响其他路；把标题 / 链接 /
+ *   摘要拼成上下文，以 system 消息插进发给上游的对话里，并要求
+ *   模型优先用检索内容、过时信息以检索结果为准；来源列表
+ *   （title + url）在流结束前以 `data: {"sources":[...]}` 事件发给
+ *   前端。三路都查不到时对话照常进行，流开头先发一句“联网检索失败，
+ *   以下回答可能不是最新信息”作为回答前缀，不编假结果。search 关着
+ *   时行为和现在完全一样，不检索、不插上下文、不发 sources 事件。
  */
 
 type ServerModel = {
@@ -62,8 +60,6 @@ type Env = {
   AI_BASE_URL?: string
   AI_API_KEY?: string
   AI_MODEL?: string
-  /** Brave Search API Key（联网检索用，只放服务端，绝不发给前端）。 */
-  BRAVE_SEARCH_API_KEY?: string
 }
 
 type PagesContext = {
@@ -388,78 +384,227 @@ type SearchResult = {
   title: string
   url: string
   description?: string
-  /** Brave 给的时间，如 "2 hours ago"；没有时不填。 */
+  /** 新闻的发布时间（Google 新闻 RSS 的 pubDate）；没有时不填。 */
   age?: string
+  /** 结果来源：news=Google 新闻、wiki=维基百科、web=DuckDuckGo。 */
+  kind: 'news' | 'wiki' | 'web'
 }
 
-const BRAVE_SEARCH_URL = 'https://api.search.brave.com/res/v1/web/search'
 const SEARCH_TIMEOUT_MS = 5000
-const SEARCH_COUNT = 5
+
+/** 带 5 秒超时的免 Key GET，返回文本；任何失败都返回 null。 */
+async function fetchTextWithTimeout(url: string): Promise<string | null> {
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort()
+      reject(new Error('search timeout'))
+    }, SEARCH_TIMEOUT_MS)
+  })
+  try {
+    const res = await Promise.race([
+      fetch(url, { signal: controller.signal }),
+      timeout,
+    ])
+    if (!res.ok) return null
+    return await res.text().catch(() => null)
+  } catch {
+    return null
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
+  }
+}
+
+/** 去 CDATA 包裹、解 XML/HTML 实体（RSS 里常见）。 */
+function decodeXml(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .trim()
+}
+
+/** 从一小段 XML 里取某个标签的文本；没有返回 undefined。 */
+function xmlTag(xml: string, tag: string): string | undefined {
+  const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))
+  return m ? decodeXml(m[1]) : undefined
+}
+
+const GOOGLE_NEWS_URL = 'https://news.google.com/rss/search'
+const NEWS_COUNT = 5
+
+/** Google 新闻 RSS：取最多 5 条（title、link、pubDate）。 */
+async function googleNewsSearch(query: string): Promise<SearchResult[]> {
+  const xml = await fetchTextWithTimeout(
+    `${GOOGLE_NEWS_URL}?q=${encodeURIComponent(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans`,
+  )
+  if (!xml) return []
+  const results: SearchResult[] = []
+  const items = xml.match(/<item>([\s\S]*?)<\/item>/g) ?? []
+  for (const item of items) {
+    if (results.length >= NEWS_COUNT) break
+    const title = xmlTag(item, 'title')
+    const link = xmlTag(item, 'link')
+    if (!title || !link) continue
+    results.push({
+      title,
+      url: link,
+      age: xmlTag(item, 'pubDate'),
+      kind: 'news',
+    })
+  }
+  return results
+}
+
+const WIKI_EXTRACT_MAX = 800
+
+/** 维基百科摘要：查不到（404）或没摘要都返回空，不拖垮整路检索。 */
+async function wikipediaSearch(query: string): Promise<SearchResult[]> {
+  const text = await fetchTextWithTimeout(
+    `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query)}`,
+  )
+  if (!text) return []
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return []
+  }
+  if (typeof data !== 'object' || data === null) return []
+  const page = data as Record<string, unknown>
+  const extract = typeof page.extract === 'string' ? page.extract.trim() : ''
+  if (!extract) return []
+  const title = asSafeString(page.title) ?? query
+  const urls = page.content_urls
+  const desktop =
+    typeof urls === 'object' && urls !== null
+      ? (urls as { desktop?: unknown }).desktop
+      : undefined
+  const url =
+    typeof desktop === 'object' && desktop !== null
+      ? asSafeString((desktop as { page?: unknown }).page)
+      : undefined
+  return [
+    {
+      title,
+      url:
+        url ?? `https://zh.wikipedia.org/wiki/${encodeURIComponent(query)}`,
+      description:
+        extract.length > WIKI_EXTRACT_MAX
+          ? `${extract.slice(0, WIKI_EXTRACT_MAX)}…`
+          : extract,
+      kind: 'wiki',
+    },
+  ]
+}
+
+const DDG_TOPICS_COUNT = 3
+
+/** DuckDuckGo 即时答案：摘要 + 最多 3 条相关主题；摘要常为空，要容错。 */
+async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
+  const text = await fetchTextWithTimeout(
+    `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1`,
+  )
+  if (!text) return []
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return []
+  }
+  if (typeof data !== 'object' || data === null) return []
+  const d = data as Record<string, unknown>
+  const results: SearchResult[] = []
+  const abstract =
+    typeof d.AbstractText === 'string' ? d.AbstractText.trim() : ''
+  const abstractUrl = asSafeString(d.AbstractURL)
+  if (abstract && abstractUrl) {
+    results.push({
+      title: asSafeString(d.Heading) ?? query,
+      url: abstractUrl,
+      description: abstract,
+      kind: 'web',
+    })
+  }
+  const topics = Array.isArray(d.RelatedTopics) ? d.RelatedTopics : []
+  const flat: Record<string, unknown>[] = []
+  for (const t of topics) {
+    if (typeof t !== 'object' || t === null) continue
+    const entry = t as Record<string, unknown>
+    // 相关主题可能是分组 { Name, Topics: [...] }，展开一层。
+    if (Array.isArray(entry.Topics)) {
+      for (const sub of entry.Topics) {
+        if (typeof sub === 'object' && sub !== null) {
+          flat.push(sub as Record<string, unknown>)
+        }
+      }
+    } else {
+      flat.push(entry)
+    }
+  }
+  for (const t of flat) {
+    if (results.length >= 1 + DDG_TOPICS_COUNT) break
+    const url = asSafeString(t.FirstURL)
+    const textPart = typeof t.Text === 'string' ? t.Text.trim() : ''
+    if (!url || !textPart) continue
+    // 相关主题的 Text 形如“标题 - 摘要”，取横杠前一段作标题。
+    const title = textPart.split(' - ')[0]?.trim() || textPart.slice(0, 60)
+    results.push({ title, url, description: textPart, kind: 'web' })
+  }
+  return results
+}
 
 /**
- * 调 Brave Search API 检索。5 秒超时、接口报错、格式不对都返回
- * { failed: true, results: [] }，由调用方照常对话、不编假结果。
- * Key 只在服务端用，绝不进返回体。
+ * 免费免 Key 联网检索：Google 新闻 RSS、维基百科摘要、DuckDuckGo
+ * 即时答案三路并行调，各 5 秒超时；单路失败不影响其他路；
+ * 结果按 URL 去重，顺序是新闻、百科、网页。
+ * 三路都空时 failed=true，由调用方按“检索失败”降级处理。
  */
-async function braveSearch(
-  apiKey: string,
+async function freeSearch(
   query: string,
 ): Promise<{ failed: boolean; results: SearchResult[] }> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
-  try {
-    const url =
-      `${BRAVE_SEARCH_URL}?q=${encodeURIComponent(query)}` +
-      `&count=${SEARCH_COUNT}&freshness=pm`
-    const res = await fetch(url, {
-      headers: { 'X-Subscription-Token': apiKey },
-      signal: controller.signal,
-    })
-    if (!res.ok) return { failed: true, results: [] }
-    const data: unknown = await res.json().catch(() => null)
-    if (typeof data !== 'object' || data === null) {
-      return { failed: true, results: [] }
-    }
-    const web = (data as { web?: unknown }).web
-    const list =
-      typeof web === 'object' && web !== null
-        ? (web as { results?: unknown }).results
-        : undefined
-    if (!Array.isArray(list)) return { failed: true, results: [] }
-    const results: SearchResult[] = []
-    for (const item of list) {
-      if (typeof item !== 'object' || item === null) continue
-      const entry = item as Record<string, unknown>
-      const title = asSafeString(entry.title)
-      const link = asSafeString(entry.url)
-      if (!title || !link) continue
-      results.push({
-        title,
-        url: link,
-        description: asSafeString(entry.description),
-        age: asSafeString(entry.age),
-      })
-    }
-    return { failed: false, results }
-  } catch {
-    return { failed: true, results: [] }
-  } finally {
-    clearTimeout(timeoutId)
+  const settled = await Promise.all([
+    googleNewsSearch(query).catch(() => [] as SearchResult[]),
+    wikipediaSearch(query).catch(() => [] as SearchResult[]),
+    duckDuckGoSearch(query).catch(() => [] as SearchResult[]),
+  ])
+  const seen = new Set<string>()
+  const results: SearchResult[] = []
+  for (const r of settled.flat()) {
+    if (seen.has(r.url)) continue
+    seen.add(r.url)
+    results.push(r)
   }
+  return { failed: results.length === 0, results }
 }
 
 /** 把检索结果拼成插进 system 提示里的上下文，要求模型优先用它。 */
 function buildSearchContext(results: SearchResult[]): string {
-  const lines = results.map((r, i) => {
-    const head = `${i + 1}. ${r.title}`
-    const meta = r.age ? `${r.url}（${r.age}）` : r.url
-    const desc = r.description ? `\n${r.description}` : ''
-    return `${head}\n${meta}${desc}`
-  })
+  const labels: Record<SearchResult['kind'], string> = {
+    news: '最新新闻',
+    wiki: '维基百科',
+    web: '网页搜索',
+  }
+  const sections: string[] = []
+  for (const kind of ['news', 'wiki', 'web'] as const) {
+    const group = results.filter((r) => r.kind === kind)
+    if (group.length === 0) continue
+    const lines = group.map((r, i) => {
+      const head = `${i + 1}. ${r.title}`
+      const meta = r.age ? `${r.url}（${r.age}）` : r.url
+      const desc = r.description ? `\n${r.description}` : ''
+      return `${head}\n${meta}${desc}`
+    })
+    sections.push(`【${labels[kind]}】\n${lines.join('\n\n')}`)
+  }
   return (
     '以下是联网检索到的最新信息，请优先使用这些内容回答用户的问题；' +
     '如果检索结果与你已有知识冲突，以检索结果为准；回答中不要编造检索结果里没有的信息。\n\n' +
-    lines.join('\n\n')
+    sections.join('\n\n')
   )
 }
 
@@ -532,9 +677,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       configured: models.length > 0,
       models: models.map((m) => ({ id: m.id, label: m.label, model: m.model })),
       quotas,
-      searchConfigured: Boolean(
-        (context.env.BRAVE_SEARCH_API_KEY ?? '').trim(),
-      ),
+      // 联网检索免费免 Key，恒为 true，开关直接可用。
+      searchConfigured: true,
     },
     200,
   )
@@ -565,18 +709,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '没有这个模型' }, 400)
   }
 
-  // 联网检索：开关开着才做；没配 Key 明确报错，不编假结果。
+  // 联网检索：开关开着才做；免费免 Key，三路（新闻/百科/DDG）并行检索。
   const wantSearch = req.search === true
-  const braveKey = (context.env.BRAVE_SEARCH_API_KEY ?? '').trim()
-  if (wantSearch && !braveKey) {
-    return json(
-      {
-        error: 'search_not_configured',
-        message: '管理员尚未配置联网搜索',
-      },
-      400,
-    )
-  }
 
   const messages = req.messages
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -599,7 +733,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '缺少对话内容' }, 400)
   }
 
-  // 开了联网：先检索最新一条用户消息；检索失败不让对话失败。
+  // 开了联网：先检索最新一条用户消息；三路都空时按检索失败降级，不让对话失败。
   let upstreamMessages: { role: string; content: string | ApiContentPart[] }[] =
     clean
   let searchFailed = false
@@ -607,7 +741,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   if (wantSearch) {
     const query = lastUserText(clean)
     if (query) {
-      const found = await braveSearch(braveKey, query)
+      const found = await freeSearch(query)
       searchFailed = found.failed
       searchSources = found.results
       if (!found.failed && found.results.length > 0) {

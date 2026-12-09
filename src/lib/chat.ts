@@ -49,7 +49,7 @@ export type ServerStatus = {
   models: ServerModelInfo[]
   /** 额度数据；拿不到时为空数组，前端不显示假数字。 */
   quotas: QuotaInfo[]
-  /** 站长是否配了联网检索（BRAVE_SEARCH_API_KEY）；没配时开关不启用。 */
+  /** 联网检索免费免 Key，服务端恒返回 true；开关直接可用。 */
   searchConfigured: boolean
 }
 
