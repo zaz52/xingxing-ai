@@ -273,15 +273,14 @@ export default function App() {
       setServerStatus(status)
       if (status.configured && status.models.length > 0) {
         // 站长已接入模型：默认用第一个模型。
-        // 没存过、存的是演示（旧版残留）、或存的模型已不在了，
-        // 都切到第一个；存的是有效模型 id 就保留。
+        // 只在没存过、存的是空串或演示（旧版残留）时才切到第一个；
+        // 存的是正常模型 id 但当前列表里没有时保留它不动——服务端
+        // 拉取上游 /models 超时/失败会回落到只有配置项的那一条，
+        // 此时若把存过的选择清掉，列表恢复后选择也回不来了。
+        // effectiveSelection 会在这种情况下临时用第一个模型显示和
+        // 发送，等下次列表拉全了，存的选择自动恢复生效。
         const stored = localStorage.getItem(LS_MODE)
-        if (
-          stored === null ||
-          stored === '' ||
-          stored === 'demo' ||
-          !status.models.some((m) => m.id === stored)
-        ) {
+        if (stored === null || stored === '' || stored === 'demo') {
           setSelection(status.models[0].id)
         }
       }
