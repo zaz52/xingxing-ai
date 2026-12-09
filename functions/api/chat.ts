@@ -42,16 +42,21 @@
  *   lite 抓取两路免费爬虫，让一般网页内容也能搜到）；问句是“今天有
  *   什么新闻”这类通用新闻问法时，Google 改调新闻头条 RSS（不是按
  *   “今天”关键词搜，否则会命中标题里带“今天”二字的旧文章），Bing
- *   仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条；拼上下文时每条带发布
- *   日期，并写明当天日期、只引用当天发布的条目当“今天的新闻”，
- *   没有当天条目时如实说最新可查到的是哪一天的。Google 8 秒、其余
- *   各 5 秒超时，单路失败不影响其他路；把标题 / 链接 / 摘要拼成
- *   上下文，以 system 消息插进发给上游的对话里，并要求模型优先用
- *   检索内容、过时信息以检索结果为准；来源列表（title + url）在流
- *   结束前以 `data: {"sources":[...]}` 事件发给前端。六路都查不到
- *   时对话照常进行，流开头先发一句“联网检索失败，以下回答可能不
- *   是最新信息”作为回答前缀，不编假结果。search 关着时行为和现在
- *   完全一样，不检索、不插上下文、不发 sources 事件。
+ *   仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条；网页类结果
+ *   进 sources 前过相关性检查（标题/摘要/链接里至少出现一个问题
+ *   内容关键词），因为 Bing 的 SERP 随出口 IP/市场变化很大，同一查
+ *   询可能返回词典/日历等无关块（2026-12-09 线上曾把 appreciate
+ *   词典块混进来源）；DDG lite 的 //duckduckgo.com/l/?uddg= 跳转
+ *   链接要解出真实地址再用。拼上下文时每条带发布日期，并写明当天
+ *   日期、只引用当天发布的条目当“今天的新闻”，没有当天条目时如实
+ *   说最新可查到的是哪一天的。Google 8 秒、其余各 5 秒超时，单路
+ *   失败不影响其他路；把标题 / 链接 / 摘要拼成上下文，以 system 消
+ *   息插进发给上游的对话里，并要求模型优先用检索内容、过时信息以
+ *   检索结果为准；来源列表（title + url）在流结束前以
+ *   `data: {"sources":[...]}` 事件发给前端。六路都查不到时对话照常
+ *   进行，流开头先发一句“联网检索失败，以下回答可能不是最新信息”
+ *   作为回答前缀，不编假结果。search 关着时行为和现在完全一样，
+ *   不检索、不插上下文、不发 sources 事件。
  */
 
 type ServerModel = {
@@ -909,20 +914,46 @@ function ddgLiteUrl(query: string): string {
   return `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`
 }
 
+/** 解 DDG lite 的跳转链接 //duckduckgo.com/l/?uddg=<目标>&rut=...：
+ *  uddg 里是 urlencoded 的真实地址，解出来才是来源链接（与 Bing 的
+ *  /ck/a 跳转同理）；不是跳转链接时只补 https:。真实 lite 页面的
+ *  链接全是这种形式，旧代码因 href 不是 http(s) 开头整条丢掉，
+ *  该路实际一直是死的（2026-12-09 线上两次 0 来源即此原因之一）。 */
+function resolveDdgLiteHref(href: string): string {
+  try {
+    let h = decodeXml(href)
+    if (h.startsWith('//')) h = `https:${h}`
+    const url = new URL(h)
+    if (url.hostname === 'duckduckgo.com' && url.pathname.startsWith('/l/')) {
+      const target = url.searchParams.get('uddg')
+      if (target && /^https?:\/\//.test(target)) return target
+    }
+    return h
+  } catch {
+    return href
+  }
+}
+
 /** 解析 DuckDuckGo lite HTML：每条结果是 <a class="result-link">，
  *  同条结果后跟 <td class="result-snippet"> 摘要（单双引号都认）。
+ *  真实 lite 页面的 a 标签是 href 在前、class 在后
+ *  （<a rel="nofollow" href="//..." class='result-link'>），所以
+ *  先抓全部 <a> 再按 class 和 href 分开取，不写死属性顺序；
  *  摘要只在下一个 result-link 之前找，避免串到下一条；没有
  *  result-link（反爬页）时返回空。取最多 limit 条。 */
 function parseDdgLiteHtml(html: string, limit: number): SearchResult[] {
   const results: SearchResult[] = []
-  const linkRe =
-    /<a[^>]*class=["']result-link["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/g
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/g
   const links: { href: string; title: string; start: number; end: number }[] =
     []
   let m: RegExpExecArray | null
-  while ((m = linkRe.exec(html)) !== null) {
+  while ((m = anchorRe.exec(html)) !== null) {
+    const attrs = m[1]
+    if (!/class=["']result-link["']/.test(attrs)) continue
+    const hrefM = attrs.match(/href=["']([^"']+)["']/)
+    if (!hrefM) continue
     links.push({
-      href: m[1],
+      href: hrefM[1],
       title: stripHtml(m[2]),
       start: m.index,
       end: m.index + m[0].length,
@@ -931,7 +962,7 @@ function parseDdgLiteHtml(html: string, limit: number): SearchResult[] {
   for (let i = 0; i < links.length && results.length < limit; i++) {
     const link = links[i]
     if (!link.title) continue
-    const href = decodeXml(link.href)
+    const href = resolveDdgLiteHref(link.href)
     if (!/^https?:\/\//.test(href)) continue
     // 摘要只在“本条链接结束处 → 下一条链接开始处”这段里找，避免串到下一条。
     const segEnd = i + 1 < links.length ? links[i + 1].start : html.length
@@ -971,6 +1002,98 @@ async function ddgLiteSearch(query: string): Promise<SourceRun> {
   }
 }
 
+/** 网页类结果进 sources 前的相关性检查：Bing 的 SERP 随出口 IP/市场
+ *  变化很大，同一查询可能返回词典/日历/完全无关的 b_algo 块——
+ *  2026-12-09 实测：“今天有什么新闻”在本机返回关于“今天”一词的
+ *  词典块（Wiktionary、“今天”维基、老黄历），mkt=en-US 返回弗吉
+ *  尼亚州学费页，线上边缘返回 appreciate 词典块（WordReference +
+ *  知乎翻译问答）。解析时只认 b_algo / result-link 块挡不住这类
+ *  跑题结果，必须再看内容与问题有没有关系。
+ *  从问题里提炼内容关键词：去掉时间词/填充词/通用词后剩下的中文
+ *  2 字片段（滑动窗口）和拉丁/数字词（长度 ≥2）；结果的标题/摘要/
+ *  链接里至少出现一个关键词才算相关。提炼不出关键词的通用问法
+ *  （“今天有什么新闻”）网页结果一律不进来源，由新闻 RSS 覆盖。
+ *  新闻和百科不走这道检查：新闻是按问题/头条取的 RSS，百科是按
+ *  问题精确查的词条，本身已与问题绑定。 */
+const RELEVANCE_STOPWORDS = [
+  ...TODAY_NEWS_TIME_WORDS,
+  ...TODAY_NEWS_NEWS_WORDS,
+  ...TODAY_NEWS_FILLER_WORDS,
+  '怎么样',
+  '怎么',
+  '如何',
+  '是什么',
+  '什么是',
+  '介绍',
+  '推荐',
+  '评价',
+  '好不好',
+  '哪个好',
+  '哪个',
+  '多少',
+  '为什么',
+  '能否',
+  '可以',
+  '最新消息',
+  '消息',
+  '情况',
+  '进展',
+  '动态',
+  '怎么看',
+  '看法',
+  '观点',
+]
+
+/** 从问题提炼内容关键词：中文 2 字滑动窗口 + 拉丁/数字词。
+ *  通用问法提炼后为空数组（调用方据此丢掉全部网页结果）。 */
+function queryContentKeywords(query: string): string[] {
+  let rest = query.trim().toLowerCase()
+  // 先去长词再去短词（“怎么样”要在“怎么”之前去掉，否则剩个“样”）。
+  const stop = [...RELEVANCE_STOPWORDS].sort((a, b) => b.length - a.length)
+  for (const w of stop) {
+    rest = rest.split(w).join('')
+  }
+  rest = rest.replace(/[\s，。？！、；：,.?!:;~～·\-_/\\()（）【】《》“”‘’'"]+/g, '')
+  const keywords: string[] = []
+  const seen = new Set<string>()
+  const push = (k: string) => {
+    if (k.length >= 2 && !seen.has(k)) {
+      seen.add(k)
+      keywords.push(k)
+    }
+  }
+  for (const run of rest.match(/[\u4e00-\u9fff]+/g) ?? []) {
+    for (let i = 0; i + 1 < run.length; i++) push(run.slice(i, i + 2))
+  }
+  const latin = rest.match(/[a-z0-9]+/g) ?? []
+  for (const w of latin) {
+    if (/[a-z]/.test(w)) push(w)
+  }
+  // 纯数字词（“iPhone 17”里的 17）不单独作关键词；没有任何其他
+  // 关键词时才保留（比如问题本身就是一个数字）。
+  if (keywords.length === 0) {
+    for (const w of latin) push(w)
+  }
+  return keywords
+}
+
+/** 网页类结果是否与问题相关：标题/摘要/链接（URL 先解码）里至少
+ *  出现一个内容关键词；关键词为空（通用问法）时一律不相关。 */
+function isWebResultRelevant(
+  result: SearchResult,
+  keywords: string[],
+): boolean {
+  if (keywords.length === 0) return false
+  let url = result.url
+  try {
+    url = decodeURIComponent(url)
+  } catch {
+    // 解码失败就用原链接比对
+  }
+  const hay = `${result.title} ${result.description ?? ''} ${url}`.toLowerCase()
+  return keywords.some((k) => hay.includes(k))
+}
+
 /**
  * 免费免 Key 联网检索：Google 新闻 RSS、维基百科摘要、DuckDuckGo
  * 即时答案、Bing 新闻 RSS、Bing 网页抓取、DuckDuckGo lite 抓取六路
@@ -978,10 +1101,12 @@ async function ddgLiteSearch(query: string): Promise<SourceRun> {
  * 通用新闻问法（“今天有什么新闻”）时 Google 改调头条 RSS（不带
  * 关键词，否则会命中标题含“今天”的旧文章），Bing 仍走关键词搜索
  * 兜底。新闻按 pubDate 倒序取最新 5 条（去重后），没有 pubDate 的
- * 排最后；网页类结果（DDG 即时答案、Bing 网页、DDG lite）按 URL
- * 去重后排在新闻、百科后面。六路都空时 failed=true，由调用方按
+ * 排最后；网页类结果（DDG 即时答案、Bing 网页、DDG lite）先过
+ * 相关性检查（标题/摘要/链接里至少出现一个问题内容关键词）再按
+ * URL 去重，排在新闻、百科后面。六路都空时 failed=true，由调用方按
  * “检索失败”降级处理。diagnostics 是每路的状态码 / 错误信息 /
- * 条数 / 响应原文前 300 字（诊断用，诊断端点已删，字段保留供内部排障）。
+ * 条数 / 响应原文前 300 字（诊断用，诊断端点已删，字段保留供内部排障）；
+ * 其中的 count 是解析到的条数（过滤前），来源数可能更少。
  */
 async function runSearchSources(query: string): Promise<{
   results: SearchResult[]
@@ -1043,14 +1168,13 @@ async function runSearchSources(query: string): Promise<{
     .slice(0, NEWS_COUNT)
   const seen = new Set<string>()
   const results: SearchResult[] = []
-  // 顺序：新闻、百科、网页（DDG 即时答案、Bing 网页、DDG lite）。
-  for (const r of [
-    ...news,
-    ...wiki.results,
-    ...ddg.results,
-    ...bingWeb.results,
-    ...ddgLite.results,
-  ]) {
+  // 网页类结果先过相关性检查再进来源（见 isWebResultRelevant）；
+  // 顺序仍是新闻、百科、网页（DDG 即时答案、Bing 网页、DDG lite）。
+  const keywords = queryContentKeywords(query)
+  const web = [...ddg.results, ...bingWeb.results, ...ddgLite.results].filter(
+    (r) => isWebResultRelevant(r, keywords),
+  )
+  for (const r of [...news, ...wiki.results, ...web]) {
     if (seen.has(r.url)) continue
     seen.add(r.url)
     results.push(r)
