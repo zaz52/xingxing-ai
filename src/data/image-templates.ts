@@ -18,6 +18,8 @@ export type ImageTemplate = {
   categoryId: string
   name: string
   description: string
+  /** 示例图（引用原仓库的图片地址，与同类案例图同一张）。 */
+  preview: string
   /** 可直接填空的提示词本体，[方括号]为待填项。 */
   body: string
 }
@@ -42,6 +44,7 @@ export const IMAGE_TEMPLATES: ImageTemplate[] = [
   {
     id: 'ui-basic',
     categoryId: 'ui',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case2.jpg',
     name: 'UI 界面图',
     description: '按产品类型、平台和配色生成高保真界面截图。',
     body: `为[产品类型]生成一张[平台，如 iOS/Android/Web]界面图。
@@ -53,6 +56,7 @@ export const IMAGE_TEMPLATES: ImageTemplate[] = [
   {
     id: 'ui-json',
     categoryId: 'ui',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case330.png',
     name: 'UI 界面图（JSON 进阶版）',
     description: '结构化 JSON 描述界面，适合精确控制布局与内容。',
     body: `{
@@ -78,6 +82,7 @@ export const IMAGE_TEMPLATES: ImageTemplate[] = [
   {
     id: 'ui-screenshot',
     categoryId: 'ui',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case4.jpg',
     name: '社交平台截图',
     description: '高仿 X / 抖音 / 小红书 / 朋友圈内容截图，文字须准确。',
     body: `生成一张[平台，如 X/抖音/小红书/微信朋友圈]内容截图，[深色/浅色]模式。
@@ -99,6 +104,7 @@ export const IMAGE_TEMPLATES: ImageTemplate[] = [
   {
     id: 'ui-live',
     categoryId: 'ui',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case7.jpg',
     name: '直播界面截图',
     description: '带弹幕、商品卡和 PK 条的直播间界面，元素不遮主播面部。',
     body: `生成一张[平台，如抖音/快手/B站]直播界面截图。
@@ -118,6 +124,7 @@ UI叠加层：
   {
     id: 'infographic-basic',
     categoryId: 'infographic',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case1.jpg',
     name: '信息图',
     description: '标题区加 3–5 个模块，流程、对比、关系或时间线都行。',
     body: `生成[主题：明确、具体，避免宽泛。例如：“老年人日常健康管理指南”而非“健康”]信息图，目标读者为[人群:细化人群特征，如年龄段、职业、兴趣等]。
@@ -129,6 +136,7 @@ UI叠加层：
   {
     id: 'infographic-json',
     categoryId: 'infographic',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case334.png',
     name: '信息图（JSON 进阶版）',
     description: '结构化 JSON 描述信息图，模块、配色、约束一次写清。',
     body: `{
@@ -154,6 +162,7 @@ UI叠加层：
   {
     id: 'infographic-scale',
     categoryId: 'infographic',
+    preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case341.jpg',
     name: '尺度缩放科学信息图',
     description: '6–8 个框按微观到宏观递进，讲一个主题的不同尺度。',
     body: `为[主题]生成一张科学尺度缩放信息图。
@@ -166,6 +175,7 @@ UI叠加层：
 {
 id: 'poster-basic',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case350.jpg',
 name: '海报',
 description: '活动、产品或电影海报：主视觉加标题，版式风格一次定。',
 body: `设计一张[活动/产品/电影]海报，主题为[主题词]。
@@ -177,6 +187,7 @@ body: `设计一张[活动/产品/电影]海报，主题为[主题词]。
 {
 id: 'poster-sports',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case359.jpg',
 name: '运动商业 Campaign 海报',
 description: '运动员加夸张道具的品牌级运动广告海报。',
 body: `设计一张[运动项目/健身品类]商业 Campaign 海报。
@@ -191,6 +202,7 @@ body: `设计一张[运动项目/健身品类]商业 Campaign 海报。
 {
 id: 'poster-typography-en',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case3.jpg',
 name: '概念字体海报（英文）',
 description: '一词成海报：把一个英文词排成有质感的主视觉。',
 body: `You are a typographic poster designer. Create a bold conceptual typography poster for the English word "[WORD]".
@@ -223,6 +235,7 @@ OUTPUT: One stunning, single-treatment conceptual typography poster. The word IS
 {
 id: 'poster-signature-multi',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case5.jpg',
 name: '多风格签名选择海报',
 description: '一张图给 6–8 种签名风格，挑一款再细化。',
 body: `
@@ -273,6 +286,7 @@ body: `
 {
 id: 'poster-signature-single',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case9.jpg',
 name: '单款签名提取',
 description: '把选中的一款签名单独放大，提纯成可用的签名图。',
 body: `
@@ -310,6 +324,7 @@ body: `
 {
 id: 'poster-signature-practice',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case10.jpg',
 name: '签名练习拆解图',
 description: '把一款签名拆成笔画步骤和练习要点，照着练。',
 body: `
@@ -358,6 +373,7 @@ body: `
 {
 id: 'poster-typography-zh',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case15.jpg',
 name: '概念字体海报（中文）',
 description: '把一个中文词排成主视觉，字体本身就是画面。',
 body: `你是一位字体海报设计师。为中文词“[词语]”创作一张概念字体海报。
@@ -381,6 +397,7 @@ body: `你是一位字体海报设计师。为中文词“[词语]”创作一�
 {
 id: 'poster-ink-double',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case16.jpg',
 name: '水墨双重曝光人物海报',
 description: '人物剪影里叠一幅水墨山水，东方意境海报。',
 body: `
@@ -411,6 +428,7 @@ body: `
 {
 id: 'poster-nature',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case58.jpg',
 name: '自然科普海报',
 description: '一物种一张图：形态特征加生存冷知识，博物画风格。',
 body: `
@@ -486,6 +504,7 @@ body: `
 {
 id: 'poster-movie-json',
 categoryId: 'poster',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case59.jpg',
 name: '电影海报（JSON 进阶版）',
 description: '结构化 JSON 描述电影海报，画面、文字、配色一次定。',
 body: `{
@@ -513,6 +532,7 @@ body: `{
 {
 id: 'product-basic',
 categoryId: 'product',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case17.jpg',
 name: '电商主图',
 description: '产品居中、卖点突出的电商主图，比例按平台定。',
 body: `生成一张[产品类型]电商主图。
@@ -524,6 +544,7 @@ body: `生成一张[产品类型]电商主图。
 {
 id: 'product-beauty',
 categoryId: 'product',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case365.jpg',
 name: '个人化美妆推荐报告',
 description: '按肤色、场合和预算给口红推荐，含色卡和试色。',
 body: `
@@ -576,6 +597,7 @@ body: `
 {
 id: 'product-json',
 categoryId: 'product',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case370.jpg',
 name: '电商主图（JSON 进阶版）',
 description: '结构化 JSON 描述电商主图，卖点、场景、约束一次写清。',
 body: `{
@@ -602,6 +624,7 @@ body: `{
 {
 id: 'brand-basic',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case310.jpg',
 name: '品牌视觉方案',
 description: '给一个品牌定主视觉：Logo 呈现加配色加应用场景。',
 body: `为[品牌名]设计品牌视觉方案。
@@ -614,6 +637,7 @@ body: `为[品牌名]设计品牌视觉方案。
 {
 id: 'brand-identity',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case344.jpg',
 name: '完整品牌身份包',
 description: 'Logo、配色、字体、名片、包装一次给齐的品牌全套。',
 body: `
@@ -663,6 +687,7 @@ body: `
 {
 id: 'brand-touchpoints',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case354.jpg',
 name: '品牌触点系统视觉板',
 description: '一张视觉板看全品牌在各触点的样子：包装、门店、线上。',
 body: `
@@ -697,6 +722,7 @@ body: `
 {
 id: 'brand-envelope',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case362.jpg',
 name: '品牌包络产品广告',
 description: '把产品包进品牌视觉里：场景、卖点、Logo 一次到位。',
 body: `
@@ -730,6 +756,7 @@ body: `
 {
 id: 'brand-persona',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case130.jpg',
 name: '品牌人格漫画信息图',
 description: '把品牌画成一个有性格的人：外形、口头禅、喜好一览。',
 body: `
@@ -770,6 +797,7 @@ body: `
 {
 id: 'brand-json',
 categoryId: 'brand',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case132.jpg',
 name: '品牌识别（JSON 进阶版）',
 description: '结构化 JSON 描述品牌识别，Logo、配色、字体、应用一次定。',
 body: `{
@@ -797,6 +825,7 @@ body: `{
 {
 id: 'architecture-basic',
 categoryId: 'architecture',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case11.jpg',
 name: '建筑与空间',
 description: '建筑外观或室内空间，材质、光线和氛围一次定。',
 body: `生成一张[建筑类型，如住宅/咖啡馆/美术馆]建筑图。
@@ -808,6 +837,7 @@ body: `生成一张[建筑类型，如住宅/咖啡馆/美术馆]建筑图。
 {
 id: 'architecture-json',
 categoryId: 'architecture',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case18.jpg',
 name: '建筑可视化（JSON 进阶版）',
 description: '结构化 JSON 描述建筑可视化，空间、材质、光线一次写清。',
 body: `{
@@ -834,6 +864,7 @@ body: `{
 {
 id: 'photo-basic',
 categoryId: 'photo',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case376.jpg',
 name: '摄影写实',
 description: '按相机参数拍一张写实照片：镜头、光圈、光线都写清。',
 body: `拍摄一张[主题]写实照片。
@@ -845,6 +876,7 @@ body: `拍摄一张[主题]写实照片。
 {
 id: 'photo-json',
 categoryId: 'photo',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case377.jpg',
 name: '超写实摄影（JSON 进阶版）',
 description: '结构化 JSON 描述超写实摄影，相机、光线、质感一次定。',
 body: `{
@@ -867,6 +899,7 @@ body: `{
 {
 id: 'photo-street',
 categoryId: 'photo',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case24.jpg',
 name: '街头意外瞬间写实摄影',
 description: '抓拍街头巧合瞬间：光影、倒影或错位，要真实不摆拍。',
 body: `抓拍一张街头“意外瞬间”写实照片。
@@ -880,6 +913,7 @@ body: `抓拍一张街头“意外瞬间”写实照片。
 {
 id: 'illustration-basic',
 categoryId: 'illustration',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case6.jpg',
 name: '插画',
 description: '按风格画一幅插画：扁平、水彩、绘本还是像素风。',
 body: `画一幅[风格：扁平插画/水彩/绘本/像素风/国潮]插画。
@@ -891,6 +925,7 @@ body: `画一幅[风格：扁平插画/水彩/绘本/像素风/国潮]插画。
 {
 id: 'illustration-json',
 categoryId: 'illustration',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case346.jpg',
 name: '艺术插画（JSON 进阶版）',
 description: '结构化 JSON 描述艺术插画，风格、构图、笔触一次定。',
 body: `{
@@ -912,6 +947,7 @@ body: `{
 {
 id: 'character-basic',
 categoryId: 'character',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case166.jpg',
 name: '角色设定',
 description: '定一个角色：外形、服装、性格和标志性动作一次给齐。',
 body: `设计一个[角色类型，如游戏主角/绘本人物/品牌 IP]角色。
@@ -924,6 +960,7 @@ body: `设计一个[角色类型，如游戏主角/绘本人物/品牌 IP]角色
 {
 id: 'character-action',
 categoryId: 'character',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case378.jpg',
 name: '动作分解参考表',
 description: '一个动作拆成 4–6 帧，画连贯动作的参考表。',
 body: `
@@ -961,6 +998,7 @@ body: `
 {
 id: 'character-toy',
 categoryId: 'character',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case25.jpg',
 name: '参考图转 3D 收藏玩具',
 description: '把一张参考图变成 3D 收藏玩具：比例、材质、底座一次定。',
 body: `
@@ -990,6 +1028,7 @@ body: `
 {
 id: 'character-json',
 categoryId: 'character',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case27.jpg',
 name: '角色概念（JSON 进阶版）',
 description: '结构化 JSON 描述角色概念，外形、服装、性格一次写清。',
 body: `{
@@ -1014,6 +1053,7 @@ body: `{
 {
 id: 'scene-basic',
 categoryId: 'scene',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case182.jpg',
 name: '场景叙事',
 description: '一个有故事的场景：时间、地点、人物和正在发生的事。',
 body: `生成一个[场景类型，如雨夜小巷/清晨菜市场/废弃车站]叙事场景。
@@ -1025,6 +1065,7 @@ body: `生成一个[场景类型，如雨夜小巷/清晨菜市场/废弃车站]
 {
 id: 'scene-json',
 categoryId: 'scene',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case208.jpg',
 name: '叙事场景（JSON 进阶版）',
 description: '结构化 JSON 描述叙事场景，时间、人物、情绪一次定。',
 body: `{
@@ -1047,6 +1088,7 @@ body: `{
 {
 id: 'history-basic',
 categoryId: 'history',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case338.png',
 name: '历史与古风',
 description: '古代场景或国风画面：朝代、服饰、建筑和氛围一次定。',
 body: `生成一幅[朝代，如唐/宋/明]历史古风图。
@@ -1058,6 +1100,7 @@ body: `生成一幅[朝代，如唐/宋/明]历史古风图。
 {
 id: 'history-json',
 categoryId: 'history',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case44.jpg',
 name: '历史东方场景（JSON 进阶版）',
 description: '结构化 JSON 描述历史东方场景，朝代、服饰、器物一次写清。',
 body: `{
@@ -1080,6 +1123,7 @@ body: `{
 {
 id: 'document-basic',
 categoryId: 'document',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case13.jpg',
 name: '文档与出版物',
 description: '书封、杂志内页或报告封面：版式、字体和留白一次定。',
 body: `设计一份[书封/杂志内页/报告封面]。
@@ -1091,6 +1135,7 @@ body: `设计一份[书封/杂志内页/报告封面]。
 {
 id: 'document-json',
 categoryId: 'document',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case119.jpg',
 name: '编辑排版（JSON 进阶版）',
 description: '结构化 JSON 描述编辑排版，网格、字体、图片一次定。',
 body: `{
@@ -1114,6 +1159,7 @@ body: `{
 {
 id: 'document-album',
 categoryId: 'document',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case168.jpg',
 name: '企业画册系统',
 description: '一整套企业画册：封面、内页、章节页风格统一。',
 body: `
@@ -1148,6 +1194,7 @@ body: `
 {
 id: 'other-basic',
 categoryId: 'other',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case78.jpg',
 name: '通用生成',
 description: '没归类的想法都走这里：主体、风格、用途写清就行。',
 body: `生成一张[用途，如头像/壁纸/表情包/贴纸]图片。
@@ -1158,6 +1205,7 @@ body: `生成一张[用途，如头像/壁纸/表情包/贴纸]图片。
 {
 id: 'other-product-board',
 categoryId: 'other',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case79.jpg',
 name: '概念产品研发拆解板',
 description: '一个新产品概念拆成结构、材质、功能和成本的研发板。',
 body: `
@@ -1203,6 +1251,7 @@ body: `
 {
 id: 'other-json',
 categoryId: 'other',
+preview: 'https://raw.githubusercontent.com/freestylefly/awesome-gpt-image-2/main/data/images/case80.jpg',
 name: '自定义生成（JSON 进阶版）',
 description: '万能 JSON 模板：任何想法按这个结构写都不会跑偏。',
 body: `{

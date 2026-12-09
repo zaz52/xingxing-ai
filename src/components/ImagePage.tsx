@@ -23,6 +23,10 @@ import {
   IMAGE_TEMPLATES,
 } from '../data/image-templates'
 import {
+  IMAGE_CASE_CATEGORIES,
+  IMAGE_CASES,
+} from '../data/image-cases'
+import {
   CARD_GROUPS,
   CARD_SIZES,
   CARD_TEMPLATES,
@@ -174,6 +178,19 @@ export function ImagePage({
       return true
     })
   }, [drawCat, drawQuery])
+
+  // ---------- 案例 ----------
+  const [caseCat, setCaseCat] = useState<string>('all')
+  const [caseQuery, setCaseQuery] = useState('')
+
+  const caseList = useMemo(() => {
+    const q = caseQuery.trim()
+    return IMAGE_CASES.filter((c) => {
+      if (caseCat !== 'all' && c.categoryId !== caseCat) return false
+      if (q && !(c.title.includes(q) || c.prompt.includes(q))) return false
+      return true
+    })
+  }, [caseCat, caseQuery])
 
   async function generate() {
     const p = prompt.trim()
@@ -508,16 +525,25 @@ export function ImagePage({
               {drawTemplates.length === 0 ? (
                 <p className="text-sm text-neutral-500 dark:text-neutral-400">没有匹配的模板，换个关键词试试。</p>
               ) : (
-                <ul className="flex flex-col gap-2" data-testid="image-template-list">
+                <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="image-template-list">
                   {drawTemplates.map((t) => (
                     <li key={t.id}>
                       <button
                         type="button"
                         onClick={() => setPrompt(t.body)}
-                        className="w-full cursor-pointer rounded-2xl bg-white/55 px-4 py-3 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
+                        className="flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl bg-white/55 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
                       >
-                        <span className="block text-sm font-medium text-neutral-900 dark:text-white">{t.name}</span>
-                        <span className="mt-0.5 block text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                        <img
+                          src={t.preview}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          className="aspect-[4/3] w-full bg-black/5 object-cover dark:bg-white/10"
+                        />
+                        <span className="block px-3 pt-2 text-sm font-medium text-neutral-900 dark:text-white">
+                          {t.name}
+                        </span>
+                        <span className="mt-0.5 block px-3 pb-3 text-xs leading-5 text-neutral-500 dark:text-neutral-400">
                           {t.description}
                         </span>
                       </button>
@@ -527,6 +553,68 @@ export function ImagePage({
               )}
               <p className="text-xs text-neutral-400 dark:text-neutral-500">
                 点一条模板，提示词结构填进输入框，[方括号]处改成你的内容再点生成。
+              </p>
+            </div>
+
+            {/* 案例库 */}
+            <div className="flex flex-col gap-3">
+              <h2 className="text-base font-semibold text-neutral-900 dark:text-white">
+                案例 <span className="font-normal text-neutral-500 dark:text-neutral-400">（{caseList.length} 条）</span>
+              </h2>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400">
+                  <HugeiconsIcon icon={Search01Icon} />
+                </span>
+                <input
+                  value={caseQuery}
+                  onChange={(e) => setCaseQuery(e.target.value)}
+                  placeholder="搜案例，比如：海报、猫、赛博朋克"
+                  aria-label="搜索案例"
+                  className={`${inputCls} pl-9`}
+                />
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                <button type="button" className={chipCls(caseCat === 'all')} onClick={() => setCaseCat('all')}>
+                  全部
+                </button>
+                {IMAGE_CASE_CATEGORIES.map((c) => (
+                  <button key={c.id} type="button" className={chipCls(caseCat === c.id)} onClick={() => setCaseCat(c.id)}>
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+              {caseList.length === 0 ? (
+                <p className="text-sm text-neutral-500 dark:text-neutral-400">没有匹配的案例，换个关键词试试。</p>
+              ) : (
+                <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="image-case-list">
+                  {caseList.map((c) => (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        onClick={() => setPrompt(c.prompt)}
+                        className="flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl bg-white/55 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
+                      >
+                        <img
+                          src={c.image}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          className="aspect-[4/3] w-full bg-black/5 object-cover dark:bg-white/10"
+                        />
+                        <span className="block px-3 pt-2 text-sm font-medium leading-5 text-neutral-900 dark:text-white">
+                          {c.title}
+                        </span>
+                        <span className="mt-0.5 block truncate px-3 pb-3 text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                          {c.prompt.slice(0, 60)}
+                          {c.prompt.length > 60 ? '…' : ''}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-xs text-neutral-400 dark:text-neutral-500">
+                点一条案例，完整提示词填进输入框，改改就能直接生成。
               </p>
             </div>
           </>
@@ -551,20 +639,23 @@ export function ImagePage({
             </div>
 
             {/* 模板列表 */}
-            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="card-template-list">
+            <ul className="grid grid-cols-2 gap-2" data-testid="card-template-list">
               {cardList.map((t) => (
                 <li key={t.id}>
                   <button
                     type="button"
                     onClick={() => selectCardTemplate(t)}
-                    className={`w-full cursor-pointer rounded-2xl px-4 py-3 text-left ${
+                    className={`flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl text-left ${
                       t.id === cardTemplate.id
                         ? 'bg-violet-600/15 ring-2 ring-violet-600 dark:bg-white/15'
                         : 'bg-white/55 hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40'
                     }`}
                   >
-                    <span className="block text-sm font-medium text-neutral-900 dark:text-white">{t.name}</span>
-                    <span className="mt-0.5 block text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                    <CardListThumb template={t} />
+                    <span className="block px-3 pt-2 text-sm font-medium text-neutral-900 dark:text-white">
+                      {t.name}
+                    </span>
+                    <span className="mt-0.5 block px-3 pb-3 text-xs leading-5 text-neutral-500 dark:text-neutral-400">
                       {t.description}
                     </span>
                   </button>
@@ -761,6 +852,62 @@ export function ImagePage({
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * 卡片列表缩略图：没有静态预览图了，直接用站内渲染器
+ * 以默认值现场渲染一张小图，按 object-cover 的方式裁进 4:3 的框。
+ * pair（公众号封面）取 1:1 那张，和以前静态预览图一致。
+ */
+function CardListThumb({ template }: { template: CardTemplate }) {
+  const boxRef = useRef<HTMLDivElement | null>(null)
+  const [boxW, setBoxW] = useState(0)
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const update = () => setBoxW(el.clientWidth)
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const size: CardSize =
+    template.size === 'pair' ? CARD_SIZES.square : CARD_SIZES[template.size as CardSizeId]
+  const values = useMemo(() => defaultCardValues(template), [template])
+  const theme = findTheme(template.defaultTheme)
+  const boxH = Math.round((boxW * 3) / 4)
+  const scale = boxW > 0 ? Math.max(boxW / size.width, boxH / size.height) : 0
+  const w = Math.round(size.width * scale)
+  const h = Math.round(size.height * scale)
+  return (
+    <div
+      ref={boxRef}
+      data-testid="card-template-thumb"
+      className="aspect-[4/3] w-full overflow-hidden bg-black/5 dark:bg-white/10"
+    >
+      {boxW > 0 && (
+        <div
+          style={{
+            width: w,
+            height: h,
+            marginLeft: Math.round((boxW - w) / 2),
+            marginTop: Math.round((boxH - h) / 2),
+          }}
+        >
+          <div
+            style={{
+              width: size.width,
+              height: size.height,
+              transform: `scale(${scale})`,
+              transformOrigin: 'top left',
+            }}
+          >
+            <CardRender template={template} values={values} theme={theme} size={size} />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -130,7 +130,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   // ---------- 小红书图文 · 杂志风 M01–M08 ----------
   {
     id: 'm01',
-    group: 'xhs', kind: 'cover', name: '杂志封面', description: '期号 + 大标题 + 主图区 + 底部要点条，适合轮播第一页。',
+    group: 'xhs',
+    kind: 'cover', name: '杂志封面', description: '期号 + 大标题 + 主图区 + 底部要点条，适合轮播第一页。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '期号 / 分类', placeholder: 'VOL.01 · 2026 · 阅读' },
@@ -148,7 +149,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm02',
-    group: 'xhs', kind: 'cover', name: '田野笔记', description: '大图为主、一句点睛，适合户外、实物或真实观察。',
+    group: 'xhs',
+    kind: 'cover', name: '田野笔记', description: '大图为主、一句点睛，适合户外、实物或真实观察。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'forest',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '户外 · 实测' },
@@ -164,7 +166,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm03',
-    group: 'xhs', kind: 'split', name: '观点对谈', description: '左大标题、右两三段短文，讲一个有 nuance 的想法。',
+    group: 'xhs',
+    kind: 'split', name: '观点对谈', description: '左大标题、右两三段短文，讲一个有 nuance 的想法。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '观点' },
@@ -186,7 +189,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm04',
-    group: 'xhs', kind: 'quote', name: '金句页', description: '一句核心结论占满一页，适合在密集轮播里换气。',
+    group: 'xhs',
+    kind: 'quote', name: '金句页', description: '一句核心结论占满一页，适合在密集轮播里换气。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'dune',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '本期结论' },
@@ -202,7 +206,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm05',
-    group: 'xhs', kind: 'rows', name: '清单 / 选购指南', description: '标题加 4–6 条编号行，每行一个要点加后果。',
+    group: 'xhs',
+    kind: 'rows', name: '清单 / 选购指南', description: '标题加 4–6 条编号行，每行一个要点加后果。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '清单' },
@@ -222,7 +227,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm06',
-    group: 'xhs', kind: 'grid', name: '证据墙', description: '2×2 图片格加一句解读，适合多图对照。',
+    group: 'xhs',
+    kind: 'grid', name: '证据墙', description: '2×2 图片格加一句解读，适合多图对照。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '对照' },
@@ -240,7 +246,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm07',
-    group: 'xhs', kind: 'rows', name: '收尾总结', description: '大标题加 4–6 条总结，最后一页用。',
+    group: 'xhs',
+    kind: 'rows', name: '收尾总结', description: '大标题加 4–6 条总结，最后一页用。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'kraft',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '收尾' },
@@ -263,7 +270,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm08',
-    group: 'xhs', kind: 'rows', name: '长清单', description: '高个子行距的列表，适合优缺点、装备、能力盘点。',
+    group: 'xhs',
+    kind: 'rows', name: '长清单', description: '高个子行距的列表，适合优缺点、装备、能力盘点。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'indigo',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '盘点' },
@@ -284,7 +292,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   // ---------- 小红书图文 · 杂志风 M09–M16 ----------
   {
     id: 'm09',
-    group: 'xhs', kind: 'quote', name: '氛围论点', description: '一句很重要的论点加一两条支撑，留白本身就是设计。',
+    group: 'xhs',
+    kind: 'quote', name: '氛围论点', description: '一句很重要的论点加一两条支撑，留白本身就是设计。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'midnight',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '论点' },
@@ -300,7 +309,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm10',
-    group: 'xhs', kind: 'cover', name: '证据特写', description: '一张大图占一半画面，标题在上、要点在下。',
+    group: 'xhs',
+    kind: 'cover', name: '证据特写', description: '一张大图占一半画面，标题在上、要点在下。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '证据' },
@@ -318,7 +328,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm11',
-    group: 'xhs', kind: 'split', name: '旁注随笔', description: '宽标题加正文栏，窄栏放关键词、引文或小图注。',
+    group: 'xhs',
+    kind: 'split', name: '旁注随笔', description: '宽标题加正文栏，窄栏放关键词、引文或小图注。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'kraft',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '随笔' },
@@ -340,7 +351,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm12',
-    group: 'xhs', kind: 'cover', name: '章节分隔', description: '上下半场之间的呼吸页：一个编号加一个章节名。',
+    group: 'xhs',
+    kind: 'cover', name: '章节分隔', description: '上下半场之间的呼吸页：一个编号加一个章节名。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'midnight',
     fields: [
       { key: 'kicker', label: '章节编号', placeholder: '第二章 · PART 2' },
@@ -358,7 +370,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm13',
-    group: 'xhs', kind: 'quote', name: '提问页', description: '一个问题占满一页，放在轮播末尾引评论。',
+    group: 'xhs',
+    kind: 'quote', name: '提问页', description: '一个问题占满一页，放在轮播末尾引评论。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'indigo',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '留给你的' },
@@ -374,7 +387,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm14',
-    group: 'xhs', kind: 'rows', name: '步骤流程', description: '3–5 步纵向流程，每步编号加标题加一句话说明。',
+    group: 'xhs',
+    kind: 'rows', name: '步骤流程', description: '3–5 步纵向流程，每步编号加标题加一句话说明。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '流程 · 4 步' },
@@ -392,7 +406,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm15',
-    group: 'xhs', kind: 'split', name: '前后对比', description: '旧做法在上、新做法在下，每边一个标题加三四条。',
+    group: 'xhs',
+    kind: 'split', name: '前后对比', description: '旧做法在上、新做法在下，每边一个标题加三四条。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'forest',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: 'Before · After' },
@@ -414,7 +429,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'm16',
-    group: 'xhs', kind: 'cover', name: '全幅主图', description: '照片铺满整页，标题压在上下留白处，杂志封面感。',
+    group: 'xhs',
+    kind: 'cover', name: '全幅主图', description: '照片铺满整页，标题压在上下留白处，杂志封面感。',
     size: 'xhs', themeFamily: 'editorial', defaultTheme: 'midnight',
     fields: [
       { key: 'kicker', label: '顶部小字', placeholder: 'VOL.04 · 2026 · 户外' },
@@ -431,7 +447,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   // ---------- 小红书图文 · 瑞士风 S01–S12 ----------
   {
     id: 's01',
-    group: 'xhs', kind: 'cover', name: '强调色封面', description: '锚点色打底、大字标题加一个概念图块，产品发布首选。',
+    group: 'xhs',
+    kind: 'cover', name: '强调色封面', description: '锚点色打底、大字标题加一个概念图块，产品发布首选。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '发布 · v3.0' },
@@ -449,7 +466,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's02',
-    group: 'xhs', kind: 'split', name: '二选一对比', description: '两个大模块并列，一个填墨色、一个留白，讲两种选择。',
+    group: 'xhs',
+    kind: 'split', name: '二选一对比', description: '两个大模块并列，一个填墨色、一个留白，讲两种选择。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '对比' },
@@ -471,7 +489,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's03',
-    group: 'xhs', kind: 'file', name: '数据卡片', description: '一个大文件块加 3–4 条属性，讲数据、记忆或状态。',
+    group: 'xhs',
+    kind: 'file', name: '数据卡片', description: '一个大文件块加 3–4 条属性，讲数据、记忆或状态。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '数据 · 来源' },
@@ -494,7 +513,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's04',
-    group: 'xhs', kind: 'browser', name: '界面示意', description: '浏览器窗口框加一个主内容块和两三个功能模块，讲界面或输出。',
+    group: 'xhs',
+    kind: 'browser', name: '界面示意', description: '浏览器窗口框加一个主内容块和两三个功能模块，讲界面或输出。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '界面' },
@@ -518,7 +538,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's05',
-    group: 'xhs', kind: 'rows', name: '避坑三行', description: '大标题加三行警告：左边标签、右边后果，专治踩坑。',
+    group: 'xhs',
+    kind: 'rows', name: '避坑三行', description: '大标题加三行警告：左边标签、右边后果，专治踩坑。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'safety-orange',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '警告' },
@@ -535,7 +556,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's06',
-    group: 'xhs', kind: 'rows', name: '流程架构', description: '三段式流程：来源、渲染、分享，每段编号加动作加结果。',
+    group: 'xhs',
+    kind: 'rows', name: '流程架构', description: '三段式流程：来源、渲染、分享，每段编号加动作加结果。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '架构' },
@@ -552,7 +574,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's07',
-    group: 'xhs', kind: 'rows', name: '结论清单', description: '一个大结论加三条压缩过的要点，适合最后一页。',
+    group: 'xhs',
+    kind: 'rows', name: '结论清单', description: '一个大结论加三条压缩过的要点，适合最后一页。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'lemon',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '结论' },
@@ -569,7 +592,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's08',
-    group: 'xhs', kind: 'cover', name: '图片主角', description: '大图加左上标题块，底部三个数字锚点，适合产品封面。',
+    group: 'xhs',
+    kind: 'cover', name: '图片主角', description: '大图加左上标题块，底部三个数字锚点，适合产品封面。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '封面 · 主推' },
@@ -591,7 +615,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's09',
-    group: 'xhs', kind: 'bars', name: '数据塔', description: '四根柱子比高低，数字越大柱子越高，适合增长复盘。',
+    group: 'xhs',
+    kind: 'bars', name: '数据塔', description: '四根柱子比高低，数字越大柱子越高，适合增长复盘。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'lemon',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '数据 · 半年增长' },
@@ -609,7 +634,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's10',
-    group: 'xhs', kind: 'bars', name: '横向排行', description: '5–10 条横向条形，条越长数值越大，适合榜单。',
+    group: 'xhs',
+    kind: 'bars', name: '横向排行', description: '5–10 条横向条形，条越长数值越大，适合榜单。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '排行 · TOP 6' },
@@ -629,7 +655,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's11',
-    group: 'xhs', kind: 'rows', name: '花销清单', description: '大数字加标签加副说明的行堆，适合账单、盘点。',
+    group: 'xhs',
+    kind: 'rows', name: '花销清单', description: '大数字加标签加副说明的行堆，适合账单、盘点。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'safety-orange',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '账单 · 五月' },
@@ -647,7 +674,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 's12',
-    group: 'xhs', kind: 'grid', name: '能力矩阵', description: '8 格能力清单加底部一个总数字，适合“我会什么”盘点。',
+    group: 'xhs',
+    kind: 'grid', name: '能力矩阵', description: '8 格能力清单加底部一个总数字，适合“我会什么”盘点。',
     size: 'xhs', themeFamily: 'swiss', defaultTheme: 'lemon-green',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '能力 · 清单' },
@@ -671,7 +699,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   // ---------- 公众号封面 · 4 套（21:9 + 1:1 一次出两张） ----------
   {
     id: 'c-m01',
-    group: 'cover', kind: 'cover', name: '杂志封面', description: '标题在左、主图在右，21:9 头图与 1:1 分享卡视觉一致。',
+    group: 'cover',
+    kind: 'cover', name: '杂志封面', description: '标题在左、主图在右，21:9 头图与 1:1 分享卡视觉一致。',
     size: 'pair', themeFamily: 'editorial', defaultTheme: 'ink-classic',
     fields: [
       { key: 'kicker', label: '期号 / 分类', placeholder: 'VOL.01 · 2026' },
@@ -687,7 +716,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'c-m16',
-    group: 'cover', kind: 'cover', name: '全幅主图', description: '主图铺满、标题压底，适合照片感强的封面。',
+    group: 'cover',
+    kind: 'cover', name: '全幅主图', description: '主图铺满、标题压底，适合照片感强的封面。',
     size: 'pair', themeFamily: 'editorial', defaultTheme: 'midnight',
     fields: [
       { key: 'kicker', label: '顶部小字', placeholder: 'VOL.04 · 2026 · 户外' },
@@ -703,7 +733,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'c-s01',
-    group: 'cover', kind: 'cover', name: '强调色封面', description: '锚点色打底的大字封面，产品、发布类文章首选。',
+    group: 'cover',
+    kind: 'cover', name: '强调色封面', description: '锚点色打底的大字封面，产品、发布类文章首选。',
     size: 'pair', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '发布 · v3.0' },
@@ -719,7 +750,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'c-s08',
-    group: 'cover', kind: 'cover', name: '图片主角', description: '大图加标题块，底部三个数字锚点，适合数据型封面。',
+    group: 'cover',
+    kind: 'cover', name: '图片主角', description: '大图加标题块，底部三个数字锚点，适合数据型封面。',
     size: 'pair', themeFamily: 'swiss', defaultTheme: 'ikb',
     fields: [
       { key: 'kicker', label: '小标签', placeholder: '封面 · 主推' },
@@ -742,7 +774,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   // ---------- 文字卡片 · 6 个版式 ----------
   {
     id: 'r-cover',
-    group: 'rain', kind: 'rain-cover', name: '数据封面', description: '大标题加导语，底部三个数字，适合一组卡片的封面。',
+    group: 'rain',
+    kind: 'rain-cover', name: '数据封面', description: '大标题加导语，底部三个数字，适合一组卡片的封面。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '封面' },
@@ -766,7 +799,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'r-cells',
-    group: 'rain', kind: 'grid', name: '六格封面', description: '加大标题加底部六格，格子底部对齐，适合总览页。',
+    group: 'rain',
+    kind: 'grid', name: '六格封面', description: '加大标题加底部六格，格子底部对齐，适合总览页。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '总览' },
@@ -793,7 +827,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'r-steps',
-    group: 'rain', kind: 'rows', name: '步骤', description: '每页一个意思：编号步骤加一句结论，放不下就分两页。',
+    group: 'rain',
+    kind: 'rows', name: '步骤', description: '每页一个意思：编号步骤加一句结论，放不下就分两页。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '步骤' },
@@ -819,7 +854,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'r-layers',
-    group: 'rain', kind: 'rows', name: '层级列表', description: '一行一层，比步骤更紧凑，适合五到六行。',
+    group: 'rain',
+    kind: 'rows', name: '层级列表', description: '一行一层，比步骤更紧凑，适合五到六行。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '层次' },
@@ -847,7 +883,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'r-compare',
-    group: 'rain', kind: 'rain-compare', name: '对比表', description: '左旧右新，四行以内，右列是要强调的一侧。',
+    group: 'rain',
+    kind: 'rain-compare', name: '对比表', description: '左旧右新，四行以内，右列是要强调的一侧。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '对比' },
@@ -872,7 +909,8 @@ export const CARD_TEMPLATES: CardTemplate[] = [
   },
   {
     id: 'r-mono',
-    group: 'rain', kind: 'rain-mono', name: '命令清单', description: '等宽面板放命令，大号数字做底，检查项一行一条。',
+    group: 'rain',
+    kind: 'rain-mono', name: '命令清单', description: '等宽面板放命令，大号数字做底，检查项一行一条。',
     size: 'rain', themeFamily: 'rain', defaultTheme: 'rain-default',
     fields: [
       { key: 'stamp', label: '印章字（1–2 字）', placeholder: '命令' },
