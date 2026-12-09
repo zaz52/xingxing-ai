@@ -47,7 +47,12 @@
  *   内容关键词），因为 Bing 的 SERP 随出口 IP/市场变化很大，同一查
  *   询可能返回词典/日历等无关块（2026-12-09 线上曾把 appreciate
  *   词典块混进来源）；DDG lite 的 //duckduckgo.com/l/?uddg= 跳转
- *   链接要解出真实地址再用。拼上下文时每条带发布日期，并写明当天
+ *   链接要解出真实地址再用。检索到候选 URL 后再并行抓其中最多
+ *   3 篇的整页正文（只抓网页类和新闻类，维基摘要已够用、DDG 即时
+ *   答案不抓；单篇 5 秒超时、每篇截断约 4000 字、总计封顶 12000 字，
+ *   单篇失败不影响其他路），正文作为单独的【原文正文】段喂给模型，
+ *   回答细节问题时优先用正文里的具体内容，不只复述标题和摘要。
+ *   拼上下文时每条带发布日期，并写明当天
  *   日期、只引用当天发布的条目当“今天的新闻”，没有当天条目时如实
  *   说最新可查到的是哪一天的。Google 8 秒、其余各 5 秒超时，单路
  *   失败不影响其他路；把标题 / 链接 / 摘要拼成上下文，以 system 消
@@ -432,6 +437,8 @@ type FetchTextOutcome = {
   error: string | null
   /** 成功时返回正文；失败时为 null。 */
   text: string | null
+  /** 响应的 Content-Type（整页读取用它判断是不是 HTML）；失败时为 null。 */
+  contentType: string | null
 }
 
 function truncateError(msg: string): string {
@@ -466,22 +473,38 @@ async function fetchTextDetailed(
       timeout,
     ])
     if (!res.ok) {
-      return { status: res.status, error: `http ${res.status}`, text: null }
+      return {
+        status: res.status,
+        error: `http ${res.status}`,
+        text: null,
+        contentType: null,
+      }
     }
     const text = await res.text().catch(() => null)
     if (text === null) {
-      return { status: res.status, error: 'read failed', text: null }
+      return {
+        status: res.status,
+        error: 'read failed',
+        text: null,
+        contentType: null,
+      }
     }
-    return { status: res.status, error: null, text }
+    return {
+      status: res.status,
+      error: null,
+      text,
+      contentType: res.headers.get('content-type'),
+    }
   } catch (err) {
     if (timedOut) {
-      return { status: null, error: 'timeout', text: null }
+      return { status: null, error: 'timeout', text: null, contentType: null }
     }
     return {
       status: null,
       error:
         err instanceof Error ? truncateError(err.message) : 'fetch failed',
       text: null,
+      contentType: null,
     }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId)
@@ -1216,6 +1239,118 @@ async function freeSearch(query: string): Promise<{
   }
 }
 
+/** 整页读取：搜索拿到候选 URL 后，并行抓其中最多 3 篇的正文喂给模型
+ *  （借鉴 GPT / Gemini 的做法：不只看标题和摘要，还把排前面的原文
+ *  读下来再回答）。只抓网页类和新闻类：维基摘要已够用不抓；DDG
+ *  即时答案（kind 是 web 但无 source 标注）不抓。results 在调用前
+ *  已过相关性检查和去重，这里直接按顺序取前 3 篇。3 篇并行、每篇
+ *  5 秒超时，整页读取最多只给搜索多加 5 秒；单篇失败、超时、非 HTML、
+ *  抽不到正文时只当 0 条，不影响其他路和整体回答。 */
+const FULLPAGE_MAX_ARTICLES = 3
+const FULLPAGE_TIMEOUT_MS = 5000
+/** 每篇正文截断约 4000 字；3 篇合计封顶 12000 字，别把上下文撑爆。 */
+const FULLPAGE_CHARS_PER_ARTICLE = 4000
+const FULLPAGE_TOTAL_CHARS = 12000
+/** 抽出的正文少于这个字数时当作 JS 空壳 / 拦截页，不喂给模型。 */
+const FULLPAGE_MIN_CHARS = 120
+/** 抓正文前先把超大响应截到这个长度再抽，避免超大页面拖垮提取。 */
+const FULLPAGE_HTML_CAP = 1_000_000
+
+type FullPageText = { url: string; text: string }
+
+/** 解 HTML 实体：decodeXml 的基础上再处理 &nbsp; 和数字字符引用。 */
+function decodeHtmlEntities(s: string): string {
+  return decodeXml(s)
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_m, n: string) => {
+      const c = Number(n)
+      return Number.isFinite(c) ? String.fromCharCode(c) : ''
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, n: string) => {
+      const c = parseInt(n, 16)
+      return Number.isFinite(c) ? String.fromCharCode(c) : ''
+    })
+}
+
+/**
+ * 轻量抽正文：正则去标签。
+ * 先整块去掉脚本、样式、head、导航、页眉页脚、侧栏、表单、弹窗等
+ * 非正文，再把块级标签结尾换成换行保留段落结构，最后去剩余标签、
+ * 解实体、逐行压空白。抽不到有效正文时返回空串，由调用方当 0 条。
+ */
+function extractArticleText(html: string): string {
+  let s = html
+  s = s.replace(/<head[\s\S]*?<\/head\s*>/gi, ' ')
+  s = s.replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
+  s = s.replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
+  s = s.replace(/<noscript[\s\S]*?<\/noscript\s*>/gi, ' ')
+  s = s.replace(/<svg[\s\S]*?<\/svg\s*>/gi, ' ')
+  s = s.replace(
+    /<(nav|header|footer|aside|form|iframe|button|select|textarea)[\s\S]*?<\/\1\s*>/gi,
+    ' ',
+  )
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ')
+  s = s.replace(/<\/(p|div|li|h[1-6]|tr|section|article|blockquote|pre)>/gi, '\n')
+  s = s.replace(/<br\s*\/?>/gi, '\n')
+  s = s.replace(/<[^>]+>/g, ' ')
+  s = decodeHtmlEntities(s)
+  const lines = s
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  return lines.join('\n')
+}
+
+/** 抓一篇正文：带桌面 UA、5 秒超时；失败、非 HTML、太短时返回 null。 */
+async function fetchFullPage(url: string): Promise<FullPageText | null> {
+  try {
+    const out = await fetchTextDetailed(url, {
+      timeoutMs: FULLPAGE_TIMEOUT_MS,
+      headers: SCRAPE_HEADERS,
+    })
+    if (!out.text) return null
+    // Content-Type 明确不是 HTML/纯文本时不抽（PDF、图片等）。
+    if (
+      out.contentType &&
+      !/text\/html|application\/xhtml\+xml|text\/plain/i.test(out.contentType)
+    ) {
+      return null
+    }
+    const text = extractArticleText(out.text.slice(0, FULLPAGE_HTML_CAP))
+    if (text.length < FULLPAGE_MIN_CHARS) return null
+    return {
+      url,
+      text:
+        text.length > FULLPAGE_CHARS_PER_ARTICLE
+          ? `${text.slice(0, FULLPAGE_CHARS_PER_ARTICLE)}…`
+          : text,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 并行抓最多 3 篇正文；合计字数封顶 12000 字（超出的部分从末篇截掉）。 */
+async function fetchFullPages(
+  results: SearchResult[],
+): Promise<FullPageText[]> {
+  const candidates = results
+    .filter((r) => r.kind === 'news' || (r.kind === 'web' && !!r.source))
+    .slice(0, FULLPAGE_MAX_ARTICLES)
+  const pages = await Promise.all(candidates.map((r) => fetchFullPage(r.url)))
+  const out: FullPageText[] = []
+  let total = 0
+  for (const p of pages) {
+    if (!p) continue
+    const room = FULLPAGE_TOTAL_CHARS - total
+    if (room <= 0) break
+    const text = p.text.length > room ? p.text.slice(0, room) : p.text
+    out.push({ url: p.url, text })
+    total += text.length
+  }
+  return out
+}
+
 /** 北京时间今天的日期（服务端是 UTC，用 Asia/Shanghai 换算）：
  *  供检索上下文里写明“今天是哪一天”，让模型按发布日期判断新旧。 */
 function todayBeijing(): { iso: string; zh: string } {
@@ -1240,7 +1375,12 @@ function todayBeijing(): { iso: string; zh: string } {
  *  不要把旧新闻包装成今天的新闻。 */
 function buildSearchContext(
   results: SearchResult[],
-  opts: { today: { iso: string; zh: string }; isTodayNews: boolean },
+  opts: {
+    today: { iso: string; zh: string }
+    isTodayNews: boolean
+    /** 整页读取到的正文（最多 3 篇）；没有时不拼这个段。 */
+    fullPages?: FullPageText[]
+  },
 ): string {
   const labels: Record<SearchResult['kind'], string> = {
     news: '最新新闻',
@@ -1259,13 +1399,23 @@ function buildSearchContext(
     })
     sections.push(`【${labels[kind]}】\n${lines.join('\n\n')}`)
   }
+  if (opts.fullPages && opts.fullPages.length > 0) {
+    const pages = opts.fullPages.map(
+      (p, i) => `${i + 1}. ${p.url}\n${p.text}`,
+    )
+    sections.push(`【原文正文】\n${pages.join('\n\n')}`)
+  }
   const dateGuard = opts.isTodayNews
     ? `今天是 ${opts.today.zh}（${opts.today.iso}，北京时间）。下面【最新新闻】每条都标了发布日期：只引用当天（${opts.today.iso}）发布的条目来回答“今天的新闻”；如果没有任何一条是今天发布的，如实说最新可查到的新闻是哪一天的，不要把旧新闻包装成今天的新闻。`
     : `今天是 ${opts.today.zh}（${opts.today.iso}，北京时间）。每条新闻都标了发布日期，回答时按实际发布日期说，不要把旧闻说成新消息。`
   return (
     dateGuard +
     '\n\n以下是联网检索到的最新信息，请优先使用这些内容回答用户的问题；' +
-    '如果检索结果与你已有知识冲突，以检索结果为准；回答中不要编造检索结果里没有的信息。\n\n' +
+    '如果检索结果与你已有知识冲突，以检索结果为准；回答中不要编造检索结果里没有的信息。' +
+    (opts.fullPages && opts.fullPages.length > 0
+      ? '【原文正文】是排前面的几篇来源的完整正文，回答细节问题时优先用正文里的具体内容，不要只复述标题和摘要。'
+      : '') +
+    '\n\n' +
     sections.join('\n\n')
   )
 }
@@ -1407,12 +1557,16 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       searchFailed = found.failed
       searchSources = found.results
       if (!found.failed && found.results.length > 0) {
+        // 检索到候选后，并行抓其中最多 3 篇的整页正文再一起喂给模型；
+        // 单篇失败不影响其他路，正文拿不到时上下文里就没有【原文正文】段。
+        const fullPages = await fetchFullPages(found.results)
         upstreamMessages = [
           {
             role: 'system',
             content: buildSearchContext(found.results, {
               today: todayBeijing(),
               isTodayNews: found.isTodayNews,
+              fullPages,
             }),
           },
           ...clean,

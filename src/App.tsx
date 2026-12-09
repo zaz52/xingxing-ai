@@ -5,6 +5,7 @@ import {
   Cancel01Icon,
   CheckIcon,
   ChevronDownIcon,
+  Copy01Icon,
   Delete02Icon,
   Download02Icon,
   Globe02Icon,
@@ -28,6 +29,7 @@ import {
   GlassDialogTitle,
 } from '@/components/liquid-glass/glass-dialog'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
+import { Markdown } from '@/components/Markdown'
 import {
   NotConfiguredError,
   fetchServerStatus,
@@ -151,6 +153,32 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false)
   // 联网检索开关：默认关闭；免费免 Key，点开直接用。
   const [searchOn, setSearchOn] = useState(false)
+  // 刚点了复制的助手消息 id：按钮显示“已复制”反馈，1.5 秒后恢复。
+  const [copiedId, setCopiedId] = useState('')
+  const copiedTimerRef = useRef<number | null>(null)
+
+  // 复制整条回答纯文本：剪贴板 API 不可用时用隐藏 textarea 兜底。
+  async function copyMessage(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        return
+      }
+    }
+    setCopiedId(id)
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = window.setTimeout(() => setCopiedId(''), 1500)
+  }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   // dragenter/dragleave 会在子元素之间反复触发，用计数器防闪烁。
   const dragCounterRef = useRef(0)
@@ -765,9 +793,7 @@ export default function App() {
                       </span>
                     )}
                     {m.content !== '' && (
-                      <p className="whitespace-pre-wrap break-words text-[15px] leading-7">
-                        {m.content}
-                      </p>
+                      <Markdown content={m.content} />
                     )}
                   </GlassCard>
                 </div>
@@ -777,9 +803,29 @@ export default function App() {
                     <HugeiconsIcon icon={SparklesIcon} />
                   </span>
                   <div className="min-w-0 flex-1 rounded-2xl bg-white/55 px-4 py-3 dark:bg-black/30">
-                    <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-neutral-800 dark:text-neutral-100">
-                      {m.content || (sending ? '正在思考…' : '')}
-                    </p>
+                    {m.content !== '' ? (
+                      <Markdown content={m.content} />
+                    ) : (
+                      <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-neutral-800 dark:text-neutral-100">
+                        {sending ? '正在思考…' : ''}
+                      </p>
+                    )}
+                    {m.content !== '' &&
+                      !(sending && m.id === messages[messages.length - 1]?.id) && (
+                        <div className="mt-1 flex justify-end">
+                          <button
+                            type="button"
+                            aria-label="复制这条回答"
+                            onClick={() => void copyMessage(m.id, m.content)}
+                            className="flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-xs text-neutral-500 outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:text-neutral-400 dark:hover:bg-white/10"
+                          >
+                            <HugeiconsIcon
+                              icon={copiedId === m.id ? CheckIcon : Copy01Icon}
+                            />
+                            {copiedId === m.id ? '已复制' : '复制'}
+                          </button>
+                        </div>
+                      )}
                     {m.sources && m.sources.length > 0 && (
                       <div className="mt-2 border-t border-black/10 pt-2 dark:border-white/10">
                         <p className="mb-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">
