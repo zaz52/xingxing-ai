@@ -171,6 +171,10 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   // 主内容区当前视图：聊天 / 做图（侧边栏“做图”入口切换）。
   const [view, setView] = useState<'chat' | 'image'>('chat')
+  // 侧边栏“做图”点一次就加一：做图页内部的画图/做卡片 mode 状态
+  // 在 ImagePage 里，view 已经是 image 时再点不会重挂载，必须靠这个
+  // 信号把 mode 重置回画图页，否则在做卡片页点它没反应。
+  const [imageResetNonce, setImageResetNonce] = useState(0)
   // 桌面侧边栏是否收起（默认展开常驻）；手机上汉堡打开的是抽屉。
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
@@ -896,6 +900,7 @@ export default function App() {
         }`}
         onClick={() => {
           stopSpeaking()
+          setImageResetNonce((n) => n + 1)
           setView('image')
           setDrawerOpen(false)
         }}
@@ -1352,7 +1357,7 @@ export default function App() {
         <div className="flex min-h-0 min-w-0 flex-col">
           {topBar}
           {view === 'image' ? (
-            <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} />
+            <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
           ) : (
             chatArea
           )}
@@ -1363,7 +1368,7 @@ export default function App() {
       <div className="relative flex h-full flex-col md:hidden">
         {topBar}
         {view === 'image' ? (
-          <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} />
+          <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
         ) : (
           chatArea
         )}

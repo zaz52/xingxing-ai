@@ -127,11 +127,18 @@ const STYLE_CHIPS: Array<{ label: string; suffix: string }> = [
 export function ImagePage({
   serverModels,
   currentModelId,
+  resetNonce,
 }: {
   serverModels: ServerModelInfo[]
   currentModelId: string | null
+  // 侧边栏“做图”每点一次加一：不管当前在画图还是做卡片，
+  // 都回到画图页（view 已是 image 时组件不重挂载，mode 不会自己复位）。
+  resetNonce: number
 }) {
   const [mode, setMode] = useState<'draw' | 'card'>('draw')
+  useEffect(() => {
+    setMode('draw')
+  }, [resetNonce])
   const [history, setHistory] = useState<HistoryItem[]>(loadHistory)
 
   useEffect(() => {
@@ -987,26 +994,31 @@ export function ImagePage({
               >
                 {detail.prompt}
               </p>
-              <p className="mt-3 text-xs text-neutral-400 dark:text-neutral-500">来源：awesome-gpt-image-2</p>
             </div>
-            <div className="flex shrink-0 gap-2 border-t border-black/10 px-4 py-3 dark:border-white/10">
-              <button
-                type="button"
-                onClick={useDetailPrompt}
-                data-testid="detail-use"
-                className="flex-1 cursor-pointer rounded-full bg-violet-600 px-4 py-2.5 text-sm font-medium text-white"
-              >
-                用这个提示词
-              </button>
-              <button
-                type="button"
-                onClick={copyDetailPrompt}
-                data-testid="detail-copy"
-                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
-              >
-                <HugeiconsIcon icon={Copy01Icon} size={16} />
-                {detailCopied ? '已复制' : '复制提示词'}
-              </button>
+            {/* 来源行放在固定底部、不跟着提示词滚动：提示词再长也始终可见 */}
+            <div className="shrink-0 border-t border-black/10 px-4 py-3 dark:border-white/10">
+              <p data-testid="detail-source" className="pb-2 text-xs text-neutral-400 dark:text-neutral-500">
+                来源：awesome-gpt-image-2
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={useDetailPrompt}
+                  data-testid="detail-use"
+                  className="flex-1 cursor-pointer rounded-full bg-violet-600 px-4 py-2.5 text-sm font-medium text-white"
+                >
+                  用这个提示词
+                </button>
+                <button
+                  type="button"
+                  onClick={copyDetailPrompt}
+                  data-testid="detail-copy"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
+                >
+                  <HugeiconsIcon icon={Copy01Icon} size={16} />
+                  {detailCopied ? '已复制' : '复制提示词'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
