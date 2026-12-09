@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  AiImage01Icon,
   ArrowUp02Icon,
   Camera01Icon,
   Cancel01Icon,
@@ -36,6 +37,7 @@ import {
 } from '@/components/liquid-glass/glass-dialog'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { Markdown } from '@/components/Markdown'
+import { ImagePage } from '@/components/ImagePage'
 import {
   EFFORT_LEVELS,
   NotConfiguredError,
@@ -167,6 +169,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // 主内容区当前视图：聊天 / 做图（侧边栏“做图”入口切换）。
+  const [view, setView] = useState<'chat' | 'image'>('chat')
   // 桌面侧边栏是否收起（默认展开常驻）；手机上汉堡打开的是抽屉。
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
@@ -493,6 +497,7 @@ export default function App() {
 
   function startNewChat() {
     stopSpeaking()
+    setView('chat')
     const s = newSession()
     setSessions((prev) => [s, ...prev])
     setActiveId(s.id)
@@ -882,6 +887,24 @@ export default function App() {
         </span>
         发起新对话
       </button>
+      <button
+        type="button"
+        className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left text-sm font-medium outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10 ${
+          view === 'image'
+            ? 'bg-violet-600/15 text-neutral-900 dark:bg-white/15 dark:text-white'
+            : 'text-neutral-900 dark:text-white'
+        }`}
+        onClick={() => {
+          stopSpeaking()
+          setView('image')
+          setDrawerOpen(false)
+        }}
+      >
+        <span className="flex shrink-0 text-neutral-700 dark:text-neutral-200">
+          <HugeiconsIcon icon={AiImage01Icon} />
+        </span>
+        做图
+      </button>
 
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400">
@@ -921,6 +944,7 @@ export default function App() {
                     className="min-w-0 flex-1 cursor-pointer truncate bg-transparent text-left outline-none"
                     onClick={() => {
                       stopSpeaking()
+                      setView('chat')
                       setActiveId(s.id)
                       setDrawerOpen(false)
                     }}
@@ -1327,14 +1351,22 @@ export default function App() {
         )}
         <div className="flex min-h-0 min-w-0 flex-col">
           {topBar}
-          {chatArea}
+          {view === 'image' ? (
+            <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} />
+          ) : (
+            chatArea
+          )}
         </div>
       </div>
 
       {/* 手机版：顶栏 + 中间对话 + 侧边栏抽屉 */}
       <div className="relative flex h-full flex-col md:hidden">
         {topBar}
-        {chatArea}
+        {view === 'image' ? (
+          <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} />
+        ) : (
+          chatArea
+        )}
       </div>
 
       {/* 手机抽屉 */}

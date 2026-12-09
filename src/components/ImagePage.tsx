@@ -1,0 +1,788 @@
+/**
+ * 做图页：侧边栏「做图」入口打开的页面。
+ * 两类能力：
+ * ① 画图：输描述（或点模板填提示词），调现有 /api/chat 走
+ *    codex/gpt-6.2-sol（没有时依次退到其他 codex 模型、当前模型），
+ *    模型回 SVG 图片就显示出来，可下载、可再画一张。
+ *    注意：出的是手写 SVG 扁平插画，不是真生图。
+ * ② 做卡片：输文字、选卡片模板，在浏览器里把卡片渲染出来，
+ *    导出 PNG。卡片模板按用途分：小红书图文 / 公众号封面 / 文字卡片。
+ * 生成的图和卡片都进同一份历史（localStorage，最多 20 条）。
+ */
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { HugeiconsIcon } from '@hugeicons/react'
+import {
+  AiImage01Icon,
+  Delete02Icon,
+  Download02Icon,
+  Search01Icon,
+  SparklesIcon,
+} from '@hugeicons/core-free-icons'
+import {
+  IMAGE_TEMPLATE_CATEGORIES,
+  IMAGE_TEMPLATES,
+} from '../data/image-templates'
+import {
+  CARD_GROUPS,
+  CARD_SIZES,
+  CARD_TEMPLATES,
+  EDITORIAL_THEMES,
+  RAIN_THEMES,
+  SWISS_THEMES,
+  cardTemplatesByGroup,
+  defaultCardValues,
+  getCardTemplate,
+  themesFor,
+  type CardGroupId,
+  type CardSize,
+  type CardSizeId,
+  type CardTemplate,
+  type CardTheme,
+  type CardValues,
+} from '../data/card-templates'
+import { extractImageDataUrl } from '../lib/image-parse'
+import { downloadCardPng, downloadDataUrl } from '../lib/card-export'
+import {
+  streamServerChat,
+  uid,
+  type ServerModelInfo,
+} from '../lib/chat'
+import { CardRender } from './CardRender'
+import { Markdown } from './Markdown'
+
+type HistoryItem =
+  | { id: string; kind: 'generated'; prompt: string; dataUrl: string; createdAt: number }
+  | {
+      id: string
+      kind: 'card'
+      templateId: string
+      templateName: string
+      values: CardValues
+      themeId: string
+      size: CardSizeId | 'pair'
+      createdAt: number
+    }
+
+const HISTORY_KEY = 'xingxing-ai:image-history:v1'
+const MAX_HISTORY = 20
+
+function loadHistory(): HistoryItem[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY)
+    if (!raw) return []
+    const arr = JSON.parse(raw) as HistoryItem[]
+    return Array.isArray(arr) ? arr : []
+  } catch {
+    return []
+  }
+}
+
+function pickImageModel(models: ServerModelInfo[], current: string | null): string | null {
+  const ids = models.map((m) => m.id)
+  if (ids.includes('magpie:codex/gpt-6.2-sol')) return 'magpie:codex/gpt-6.2-sol'
+  if (ids.includes('magpie:codex/gpt-6.2-astra')) return 'magpie:codex/gpt-6.2-astra'
+  const codex = ids.find((id) => id.startsWith('magpie:codex/'))
+  if (codex) return codex
+  return current
+}
+
+function modelShort(id: string | null): string {
+  if (!id) return ''
+  return id.replace(/^magpie:/, '')
+}
+
+function findTheme(id: string): CardTheme {
+  return (
+    [...EDITORIAL_THEMES, ...SWISS_THEMES, ...RAIN_THEMES].find((t) => t.id === id) ??
+    EDITORIAL_THEMES[0]
+  )
+}
+
+function fmtTime(ts: number): string {
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+const STYLE_CHIPS: Array<{ label: string; suffix: string }> = [
+  { label: '扁平插画', suffix: '，扁平插画风格，简洁色块，干净留白' },
+  { label: '海报', suffix: '，海报风格，大字标题，版式感强' },
+  { label: 'Logo', suffix: '，Logo 设计，简洁图形，单色背景' },
+  { label: '信息图', suffix: '，信息图风格，结构清晰，图标加短文字' },
+  { label: '产品图', suffix: '，产品图风格，主体居中，干净背景' },
+  { label: '水彩', suffix: '，水彩风格，柔和笔触，淡雅配色' },
+  { label: '摄影写实', suffix: '，写实风格，自然光线，真实质感' },
+  { label: '像素风', suffix: '，像素风，16-bit 像素块，复古游戏感' },
+]
+
+export function ImagePage({
+  serverModels,
+  currentModelId,
+}: {
+  serverModels: ServerModelInfo[]
+  currentModelId: string | null
+}) {
+  const [mode, setMode] = useState<'draw' | 'card'>('draw')
+  const [history, setHistory] = useState<HistoryItem[]>(loadHistory)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history))
+    } catch {
+      // 存满了就丢最旧的一半再试一次
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 10)))
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }, [history])
+
+  function pushHistory(item: HistoryItem) {
+    setHistory((prev) => [item, ...prev].slice(0, MAX_HISTORY))
+  }
+
+  function removeHistory(id: string) {
+    setHistory((prev) => prev.filter((x) => x.id !== id))
+  }
+
+  // ---------- 画图 ----------
+  const [prompt, setPrompt] = useState('')
+  const [drawCat, setDrawCat] = useState<string>('all')
+  const [drawQuery, setDrawQuery] = useState('')
+  const [generating, setGenerating] = useState(false)
+  const [genText, setGenText] = useState('')
+  const [resultUrl, setResultUrl] = useState<string | null>(null)
+  const [resultRaw, setResultRaw] = useState('')
+  const [genError, setGenError] = useState('')
+  const [genModel, setGenModel] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
+
+  const imageModel = useMemo(
+    () => pickImageModel(serverModels, currentModelId),
+    [serverModels, currentModelId],
+  )
+
+  const drawTemplates = useMemo(() => {
+    const q = drawQuery.trim()
+    return IMAGE_TEMPLATES.filter((t) => {
+      if (drawCat !== 'all' && t.categoryId !== drawCat) return false
+      if (q && !(t.name.includes(q) || t.description.includes(q))) return false
+      return true
+    })
+  }, [drawCat, drawQuery])
+
+  async function generate() {
+    const p = prompt.trim()
+    if (!p || generating) return
+    const model = pickImageModel(serverModels, currentModelId)
+    if (!model) {
+      setGenError('还没有可用的模型，先等模型列表加载出来。')
+      return
+    }
+    setGenerating(true)
+    setGenError('')
+    setResultUrl(null)
+    setResultRaw('')
+    setGenText('')
+    setGenModel(modelShort(model))
+    const full = `${p}\n\n输出要求：直接给一张 SVG 图，用 Markdown 图片格式 ![图](data:image/svg+xml,…) 呈现，不要只贴代码。`
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+    try {
+      const text = await streamServerChat(
+        [{ role: 'user', content: full }],
+        model,
+        (d) => setGenText((prev) => prev + d),
+        ctrl.signal,
+        {},
+      )
+      const url = extractImageDataUrl(text)
+      if (url) {
+        setResultUrl(url)
+        pushHistory({ id: uid(), kind: 'generated', prompt: p, dataUrl: url, createdAt: Date.now() })
+      } else {
+        setResultRaw(text)
+      }
+    } catch (e) {
+      setGenError(e instanceof Error ? e.message : '生成失败')
+    } finally {
+      setGenerating(false)
+      abortRef.current = null
+    }
+  }
+
+  function addChip(suffix: string) {
+    setPrompt((prev) => {
+      const base = prev.trim()
+      if (base.endsWith(suffix)) return prev
+      return base ? `${base}${suffix}` : prev
+    })
+  }
+
+  // ---------- 做卡片 ----------
+  const [cardGroup, setCardGroup] = useState<CardGroupId>('xhs')
+  const [cardTemplateId, setCardTemplateId] = useState('m01')
+  const cardTemplate: CardTemplate = getCardTemplate(cardTemplateId) ?? CARD_TEMPLATES[0]
+  const [cardValues, setCardValues] = useState<CardValues>(() => defaultCardValues(cardTemplate))
+  const [themeId, setThemeId] = useState(cardTemplate.defaultTheme)
+  const [cardError, setCardError] = useState('')
+  const [cardDownloading, setCardDownloading] = useState(false)
+  const exportRef = useRef<HTMLDivElement | null>(null)
+  const exportRefWide = useRef<HTMLDivElement | null>(null)
+  const exportRefSquare = useRef<HTMLDivElement | null>(null)
+
+  const cardThemes = themesFor(cardTemplate.themeFamily)
+  const cardTheme = cardThemes.find((t) => t.id === themeId) ?? cardThemes[0]
+
+  function selectCardTemplate(t: CardTemplate) {
+    setCardTemplateId(t.id)
+    setCardValues(defaultCardValues(t))
+    setThemeId(t.defaultTheme)
+    setCardError('')
+  }
+
+  function setField(key: string, value: string) {
+    setCardValues((prev) => ({ ...prev, fields: { ...prev.fields, [key]: value } }))
+  }
+
+  function setItem(index: number, patch: Partial<{ title: string; detail: string }>) {
+    setCardValues((prev) => ({
+      ...prev,
+      items: prev.items.map((it, i) => (i === index ? { ...it, ...patch } : it)),
+    }))
+  }
+
+  function addItem() {
+    const def = cardTemplate.items
+    if (!def) return
+    setCardValues((prev) => {
+      if (prev.items.length >= def.max) return prev
+      return { ...prev, items: [...prev.items, { title: '', detail: '' }] }
+    })
+  }
+
+  function removeItem(index: number) {
+    const def = cardTemplate.items
+    if (!def) return
+    setCardValues((prev) => {
+      if (prev.items.length <= def.min) return prev
+      return { ...prev, items: prev.items.filter((_, i) => i !== index) }
+    })
+  }
+
+  function pushCardHistory() {
+    pushHistory({
+      id: uid(),
+      kind: 'card',
+      templateId: cardTemplate.id,
+      templateName: cardTemplate.name,
+      values: cardValues,
+      themeId: cardTheme.id,
+      size: cardTemplate.size,
+      createdAt: Date.now(),
+    })
+  }
+
+  async function downloadCard() {
+    if (cardDownloading) return
+    setCardDownloading(true)
+    setCardError('')
+    try {
+      if (cardTemplate.size === 'pair') {
+        if (exportRefWide.current) {
+          await downloadCardPng(
+            exportRefWide.current,
+            CARD_SIZES.wide.width,
+            CARD_SIZES.wide.height,
+            `${cardTemplate.id}-21x9.png`,
+          )
+        }
+        if (exportRefSquare.current) {
+          await downloadCardPng(
+            exportRefSquare.current,
+            CARD_SIZES.square.width,
+            CARD_SIZES.square.height,
+            `${cardTemplate.id}-1x1.png`,
+          )
+        }
+      } else {
+        const size = CARD_SIZES[cardTemplate.size as CardSizeId]
+        if (exportRef.current) {
+          await downloadCardPng(exportRef.current, size.width, size.height, `${cardTemplate.id}.png`)
+        }
+      }
+      pushCardHistory()
+    } catch (e) {
+      setCardError(e instanceof Error ? e.message : '导出失败，请重试')
+    } finally {
+      setCardDownloading(false)
+    }
+  }
+
+  function restoreCardHistory(item: Extract<HistoryItem, { kind: 'card' }>) {
+    const t = getCardTemplate(item.templateId)
+    if (!t) return
+    setCardGroup(t.group)
+    setCardTemplateId(t.id)
+    setCardValues(item.values)
+    setThemeId(item.themeId)
+    setCardError('')
+    setMode('card')
+  }
+
+  const cardList = cardTemplatesByGroup(cardGroup)
+
+  /** 预览框：设计尺寸渲染 + CSS 缩放显示。 */
+  function cardPreview(size: CardSize, previewWidth: number, cardRef: React.RefObject<HTMLDivElement | null>) {
+    const scale = previewWidth / size.width
+    const previewHeight = Math.round(size.height * scale)
+    return (
+      <div
+        style={{ width: previewWidth, height: previewHeight, overflow: 'hidden' }}
+        className="shrink-0 rounded-lg shadow-md ring-1 ring-black/10 dark:ring-white/15"
+      >
+        <div style={{ width: size.width, height: size.height, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+          <CardRender template={cardTemplate} values={cardValues} theme={cardTheme} size={size} cardRef={cardRef} />
+        </div>
+      </div>
+    )
+  }
+
+  const inputCls =
+    'w-full rounded-xl border border-black/10 bg-white/70 px-3 py-2 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:border-white/10 dark:bg-white/10 dark:text-white'
+  const chipCls = (active: boolean) =>
+    `shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-xs ${
+      active
+        ? 'bg-violet-600 font-medium text-white'
+        : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200 dark:hover:bg-white/15'
+    }`
+
+  return (
+    <div className="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-10">
+        {/* 模式切换 */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMode('draw')}
+            className={`flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-sm font-medium ${
+              mode === 'draw'
+                ? 'bg-violet-600 text-white'
+                : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200'
+            }`}
+          >
+            <HugeiconsIcon icon={AiImage01Icon} size={18} />
+            画图
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('card')}
+            className={`flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-sm font-medium ${
+              mode === 'card'
+                ? 'bg-violet-600 text-white'
+                : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200'
+            }`}
+          >
+            <HugeiconsIcon icon={SparklesIcon} size={18} />
+            做卡片
+          </button>
+        </div>
+
+        {mode === 'draw' ? (
+          <>
+            <div className="flex flex-col gap-3">
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="写一段描述，比如：一只橘猫坐在窗台上晒太阳"
+                aria-label="画图描述"
+                rows={3}
+                className={`${inputCls} resize-y leading-6`}
+              />
+              <div className="flex flex-wrap gap-2">
+                {STYLE_CHIPS.map((c) => (
+                  <button key={c.label} type="button" className={chipCls(false)} onClick={() => addChip(c.suffix)}>
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                用 {imageModel ? modelShort(imageModel) : '…'} 画图；出的是手绘 SVG 扁平插画，照片感有限，扁平插画效果最好。
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={generate}
+                  disabled={generating || !prompt.trim() || !imageModel}
+                  className="flex cursor-pointer items-center gap-2 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <HugeiconsIcon icon={SparklesIcon} size={18} />
+                  {generating ? '正在画…' : '生成图片'}
+                </button>
+                {generating && genModel && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genModel} 画图中…</span>}
+              </div>
+              {genError && <p className="text-sm text-red-600 dark:text-red-400">{genError}</p>}
+            </div>
+
+            {/* 生成结果 */}
+            {(generating || resultUrl || resultRaw) && (
+              <div className="flex flex-col gap-3 rounded-2xl bg-white/55 p-4 dark:bg-black/30">
+                {generating && !resultUrl && !resultRaw && (
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                    {genText ? '正在画，模型还在输出…' : '正在画…'}
+                  </p>
+                )}
+                {resultUrl && (
+                  <>
+                    <img
+                      src={resultUrl}
+                      alt={prompt}
+                      data-testid="generated-image"
+                      className="max-h-96 w-full rounded-xl bg-white object-contain"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => downloadDataUrl(resultUrl, `xingxing-${Date.now()}.svg`)}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
+                      >
+                        <HugeiconsIcon icon={Download02Icon} size={16} />
+                        下载图片
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResultUrl(null)
+                          setResultRaw('')
+                          void generate()
+                        }}
+                        disabled={generating}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-black/10 disabled:opacity-50 dark:bg-white/10 dark:text-neutral-200"
+                      >
+                        <HugeiconsIcon icon={SparklesIcon} size={16} />
+                        再画一张
+                      </button>
+                    </div>
+                  </>
+                )}
+                {!resultUrl && resultRaw && (
+                  <div>
+                    <p className="mb-2 text-sm text-neutral-500 dark:text-neutral-400">
+                      这次没解析出图，模型原文如下：
+                    </p>
+                    <Markdown content={resultRaw} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 模板库 */}
+            <div className="flex flex-col gap-3">
+              <h2 className="text-base font-semibold text-neutral-900 dark:text-white">模板库</h2>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400">
+                  <HugeiconsIcon icon={Search01Icon} />
+                </span>
+                <input
+                  value={drawQuery}
+                  onChange={(e) => setDrawQuery(e.target.value)}
+                  placeholder="搜模板，比如：海报、品牌、签名"
+                  aria-label="搜索模板"
+                  className={`${inputCls} pl-9`}
+                />
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                <button type="button" className={chipCls(drawCat === 'all')} onClick={() => setDrawCat('all')}>
+                  全部
+                </button>
+                {IMAGE_TEMPLATE_CATEGORIES.map((c) => (
+                  <button key={c.id} type="button" className={chipCls(drawCat === c.id)} onClick={() => setDrawCat(c.id)}>
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+              {drawTemplates.length === 0 ? (
+                <p className="text-sm text-neutral-500 dark:text-neutral-400">没有匹配的模板，换个关键词试试。</p>
+              ) : (
+                <ul className="flex flex-col gap-2" data-testid="image-template-list">
+                  {drawTemplates.map((t) => (
+                    <li key={t.id}>
+                      <button
+                        type="button"
+                        onClick={() => setPrompt(t.body)}
+                        className="w-full cursor-pointer rounded-2xl bg-white/55 px-4 py-3 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
+                      >
+                        <span className="block text-sm font-medium text-neutral-900 dark:text-white">{t.name}</span>
+                        <span className="mt-0.5 block text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                          {t.description}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-xs text-neutral-400 dark:text-neutral-500">
+                点一条模板，提示词结构填进输入框，[方括号]处改成你的内容再点生成。
+              </p>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* 卡片分类 */}
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {CARD_GROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={chipCls(cardGroup === g.id)}
+                  onClick={() => {
+                    setCardGroup(g.id)
+                    const first = cardTemplatesByGroup(g.id)[0]
+                    if (first) selectCardTemplate(first)
+                  }}
+                >
+                  {g.name} · {g.hint}
+                </button>
+              ))}
+            </div>
+
+            {/* 模板列表 */}
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="card-template-list">
+              {cardList.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    onClick={() => selectCardTemplate(t)}
+                    className={`w-full cursor-pointer rounded-2xl px-4 py-3 text-left ${
+                      t.id === cardTemplate.id
+                        ? 'bg-violet-600/15 ring-2 ring-violet-600 dark:bg-white/15'
+                        : 'bg-white/55 hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40'
+                    }`}
+                  >
+                    <span className="block text-sm font-medium text-neutral-900 dark:text-white">{t.name}</span>
+                    <span className="mt-0.5 block text-xs leading-5 text-neutral-500 dark:text-neutral-400">
+                      {t.description}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+
+            {/* 编辑器 + 预览 */}
+            <div className="flex flex-col gap-3 rounded-2xl bg-white/55 p-4 dark:bg-black/30">
+              <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                {cardTemplate.name}
+                <span className="ml-2 font-normal text-neutral-500 dark:text-neutral-400">
+                  {cardTemplate.size === 'pair'
+                    ? '21:9 头图 + 1:1 分享卡'
+                    : CARD_SIZES[cardTemplate.size as CardSizeId].label}
+                </span>
+              </h3>
+              {cardTemplate.fields.map((fd) => (
+                <label key={fd.key} className="block">
+                  <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-300">
+                    {fd.label}
+                  </span>
+                  {fd.multiline ? (
+                    <textarea
+                      value={cardValues.fields[fd.key] ?? ''}
+                      onChange={(e) => setField(fd.key, e.target.value)}
+                      placeholder={fd.placeholder}
+                      rows={2}
+                      className={`${inputCls} resize-y leading-6`}
+                    />
+                  ) : (
+                    <input
+                      value={cardValues.fields[fd.key] ?? ''}
+                      onChange={(e) => setField(fd.key, e.target.value)}
+                      placeholder={fd.placeholder}
+                      className={inputCls}
+                    />
+                  )}
+                </label>
+              ))}
+              {cardTemplate.items && (
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">
+                    {cardTemplate.items.label}（{cardValues.items.length} / {cardTemplate.items.max}）
+                  </span>
+                  {cardValues.items.map((it, i) => (
+                    <div key={i} className="flex items-start gap-2">
+                      <div className="flex min-w-0 flex-1 flex-col gap-2">
+                        <input
+                          value={it.title}
+                          onChange={(e) => setItem(i, { title: e.target.value })}
+                          placeholder={cardTemplate.items?.titleLabel}
+                          aria-label={`${cardTemplate.items?.label} ${i + 1} 标题`}
+                          className={inputCls}
+                        />
+                        <input
+                          value={it.detail}
+                          onChange={(e) => setItem(i, { detail: e.target.value })}
+                          placeholder={cardTemplate.items?.detailLabel}
+                          aria-label={`${cardTemplate.items?.label} ${i + 1} 说明`}
+                          className={inputCls}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`删除第 ${i + 1} 条`}
+                        onClick={() => removeItem(i)}
+                        disabled={cardValues.items.length <= (cardTemplate.items?.min ?? 0)}
+                        className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-400 hover:bg-black/10 hover:text-red-500 disabled:opacity-30 dark:hover:bg-white/10"
+                      >
+                        <HugeiconsIcon icon={Delete02Icon} />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={addItem}
+                    disabled={cardValues.items.length >= (cardTemplate.items?.max ?? 99)}
+                    className="w-fit cursor-pointer rounded-full bg-black/5 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-black/10 disabled:opacity-40 dark:bg-white/10 dark:text-neutral-200"
+                  >
+                    + 加一条
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">配色</span>
+                <div className="flex flex-wrap gap-2">
+                  {cardThemes.map((th) => (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => setThemeId(th.id)}
+                      className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs ${
+                        th.id === cardTheme.id
+                          ? 'border-violet-600 bg-violet-600/10 font-medium text-neutral-900 dark:text-white'
+                          : 'border-black/10 text-neutral-600 hover:bg-black/5 dark:border-white/10 dark:text-neutral-300'
+                      }`}
+                    >
+                      <span
+                        className="inline-block size-4 rounded-full ring-1 ring-black/15"
+                        style={{ background: th.accent }}
+                      />
+                      {th.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 预览 */}
+              <div className="flex flex-col items-center gap-4 overflow-x-auto py-2" data-testid="card-preview">
+                {cardTemplate.size === 'pair' ? (
+                  <>
+                    {cardPreview(CARD_SIZES.wide, 420, exportRefWide)}
+                    {cardPreview(CARD_SIZES.square, 320, exportRefSquare)}
+                  </>
+                ) : (
+                  cardPreview(
+                    CARD_SIZES[cardTemplate.size as CardSizeId],
+                    cardTemplate.size === 'rain' ? 300 : 320,
+                    exportRef,
+                  )
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={downloadCard}
+                  disabled={cardDownloading}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                >
+                  <HugeiconsIcon icon={Download02Icon} size={16} />
+                  {cardDownloading ? '导出中…' : cardTemplate.size === 'pair' ? '下载封面对（两张 PNG）' : '下载 PNG'}
+                </button>
+              </div>
+              {cardError && <p className="text-sm text-red-600 dark:text-red-400">{cardError}</p>}
+            </div>
+          </>
+        )}
+
+        {/* 历史 */}
+        <div className="flex flex-col gap-3">
+          <h2 className="text-base font-semibold text-neutral-900 dark:text-white">
+            历史 <span className="font-normal text-neutral-500 dark:text-neutral-400">（最多 {MAX_HISTORY} 条，存在本机浏览器里）</span>
+          </h2>
+          {history.length === 0 ? (
+            <p className="text-sm text-neutral-500 dark:text-neutral-400">还没有生成记录，画一张图或做一张卡片就会出现在这里。</p>
+          ) : (
+            <ul className="flex flex-col gap-2" data-testid="history-list">
+              {history.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-2xl bg-white/55 px-3 py-2.5 dark:bg-black/30"
+                >
+                  {item.kind === 'generated' ? (
+                    <img src={item.dataUrl} alt="" className="h-16 w-16 shrink-0 rounded-lg bg-white object-contain ring-1 ring-black/10" />
+                  ) : (
+                    <HistoryCardThumb item={item} />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-neutral-900 dark:text-white">
+                      {item.kind === 'generated' ? item.prompt : `${item.templateName}卡片`}
+                    </p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      {item.kind === 'generated' ? '画图' : '做卡片'} · {fmtTime(item.createdAt)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.kind === 'generated') {
+                        setMode('draw')
+                        setPrompt(item.prompt)
+                        setResultUrl(item.dataUrl)
+                        setResultRaw('')
+                      } else {
+                        restoreCardHistory(item)
+                      }
+                    }}
+                    className="shrink-0 cursor-pointer rounded-full bg-black/5 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
+                  >
+                    打开
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="删除这条历史"
+                    onClick={() => removeHistory(item.id)}
+                    className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-400 hover:bg-black/10 hover:text-red-500 dark:hover:bg-white/10"
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function HistoryCardThumb({ item }: { item: Extract<HistoryItem, { kind: 'card' }> }) {
+  const t = getCardTemplate(item.templateId)
+  const size: CardSize =
+    !t || item.size === 'pair'
+      ? CARD_SIZES.wide
+      : CARD_SIZES[item.size as CardSizeId]
+  const thumbW = 64
+  const scale = thumbW / size.width
+  const thumbH = Math.round(size.height * scale)
+  if (!t) return <span className="h-16 w-16 shrink-0 rounded-lg bg-black/5" />
+  return (
+    <div
+      style={{ width: thumbW, height: thumbH, overflow: 'hidden' }}
+      className="shrink-0 rounded-lg ring-1 ring-black/10"
+    >
+      <div style={{ width: size.width, height: size.height, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+        <CardRender template={t} values={item.values} theme={findTheme(item.themeId)} size={size} />
+      </div>
+    </div>
+  )
+}
