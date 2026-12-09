@@ -13,6 +13,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AiImage01Icon,
+  Cancel01Icon,
+  Copy01Icon,
   Delete02Icon,
   Download02Icon,
   Search01Icon,
@@ -182,6 +184,84 @@ export function ImagePage({
   // ---------- 案例 ----------
   const [caseCat, setCaseCat] = useState<string>('all')
   const [caseQuery, setCaseQuery] = useState('')
+
+  // ---------- 详情弹窗 ----------
+  // 点模板 / 案例卡片只填输入框的话，人在图库深处什么变化都看不见，
+  // 所以点开一个居中弹窗：上面大图、下面完整提示词，底部两个操作按钮。
+  type DetailItem = {
+    kind: 'template' | 'case'
+    title: string
+    image: string
+    prompt: string
+  }
+  const [detail, setDetail] = useState<DetailItem | null>(null)
+  const [detailImgFailed, setDetailImgFailed] = useState(false)
+  const [detailCopied, setDetailCopied] = useState(false)
+  const detailCopiedTimer = useRef<number | null>(null)
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null)
+
+  function openDetail(item: DetailItem) {
+    setDetailImgFailed(false)
+    setDetailCopied(false)
+    setDetail(item)
+  }
+
+  function closeDetail() {
+    setDetail(null)
+  }
+
+  // 弹窗开着时：Esc 关弹窗。页面背后的滚动容器同时锁住（见外层容器 className）。
+  useEffect(() => {
+    if (!detail) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDetail()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [detail])
+
+  useEffect(() => {
+    return () => {
+      if (detailCopiedTimer.current) window.clearTimeout(detailCopiedTimer.current)
+    }
+  }, [])
+
+  /** 「用这个提示词」：填进顶部输入框、关弹窗、回到输入框位置。 */
+  function useDetailPrompt() {
+    if (!detail) return
+    setPrompt(detail.prompt)
+    setDetail(null)
+    requestAnimationFrame(() => {
+      // 从图库深处跳回顶部距离很长，平滑滚动要 1 秒多还测不准，
+      // 直接瞬时跳到输入框位置。
+      promptInputRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' })
+      promptInputRef.current?.focus({ preventScroll: true })
+    })
+  }
+
+  /** 「复制提示词」：剪贴板 API 不可用时用隐藏 textarea 兜底。 */
+  async function copyDetailPrompt() {
+    if (!detail) return
+    try {
+      await navigator.clipboard.writeText(detail.prompt)
+    } catch {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = detail.prompt
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        return
+      }
+    }
+    setDetailCopied(true)
+    if (detailCopiedTimer.current) window.clearTimeout(detailCopiedTimer.current)
+    detailCopiedTimer.current = window.setTimeout(() => setDetailCopied(false), 1500)
+  }
 
   const caseList = useMemo(() => {
     const q = caseQuery.trim()
@@ -379,7 +459,11 @@ export function ImagePage({
     }`
 
   return (
-    <div className="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+    <div
+      className={`nice-scroll min-h-0 flex-1 px-3 py-4 sm:px-6 ${
+        detail ? 'overflow-hidden' : 'overflow-y-auto'
+      }`}
+    >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-10">
         {/* 模式切换 */}
         <div className="flex items-center gap-2">
@@ -413,6 +497,7 @@ export function ImagePage({
           <>
             <div className="flex flex-col gap-3">
               <textarea
+                ref={promptInputRef}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="写一段描述，比如：一只橘猫坐在窗台上晒太阳"
@@ -530,7 +615,9 @@ export function ImagePage({
                     <li key={t.id}>
                       <button
                         type="button"
-                        onClick={() => setPrompt(t.body)}
+                        onClick={() =>
+                          openDetail({ kind: 'template', title: t.name, image: t.preview, prompt: t.body })
+                        }
                         className="flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl bg-white/55 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
                       >
                         <img
@@ -552,7 +639,7 @@ export function ImagePage({
                 </ul>
               )}
               <p className="text-xs text-neutral-400 dark:text-neutral-500">
-                点一条模板，提示词结构填进输入框，[方括号]处改成你的内容再点生成。
+                点一条模板，看大图和完整提示词，[方括号]处改成你的内容再点生成。
               </p>
             </div>
 
@@ -591,7 +678,9 @@ export function ImagePage({
                     <li key={c.id}>
                       <button
                         type="button"
-                        onClick={() => setPrompt(c.prompt)}
+                        onClick={() =>
+                          openDetail({ kind: 'case', title: c.title, image: c.image, prompt: c.prompt })
+                        }
                         className="flex w-full cursor-pointer flex-col overflow-hidden rounded-2xl bg-white/55 text-left hover:bg-white/80 dark:bg-black/30 dark:hover:bg-black/40"
                       >
                         <img
@@ -614,7 +703,7 @@ export function ImagePage({
                 </ul>
               )}
               <p className="text-xs text-neutral-400 dark:text-neutral-500">
-                点一条案例，完整提示词填进输入框，改改就能直接生成。
+                点一条案例，看大图和完整提示词，改改就能直接生成。
               </p>
             </div>
           </>
@@ -852,6 +941,76 @@ export function ImagePage({
           )}
         </div>
       </div>
+
+      {/* 模板 / 案例详情弹窗：居中弹窗，点外面 / × / Esc 都能关 */}
+      {detail && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={detail.title}
+          data-testid="detail-dialog"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+        >
+          <div className="absolute inset-0 bg-black/50" onClick={closeDetail} aria-hidden="true" />
+          <div className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl dark:bg-neutral-900">
+            <div className="flex shrink-0 items-center gap-2 px-4 pt-4">
+              <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-neutral-900 dark:text-white">
+                {detail.title}
+              </h3>
+              <button
+                type="button"
+                onClick={closeDetail}
+                aria-label="关闭"
+                data-testid="detail-close"
+                className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-500 hover:bg-black/10 dark:text-neutral-300 dark:hover:bg-white/10"
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={20} />
+              </button>
+            </div>
+            <div className="nice-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              {detailImgFailed ? (
+                <div className="flex aspect-[4/3] w-full items-center justify-center rounded-xl bg-black/5 text-sm text-neutral-500 dark:bg-white/10 dark:text-neutral-400">
+                  图片加载失败
+                </div>
+              ) : (
+                <img
+                  src={detail.image}
+                  alt={detail.title}
+                  data-testid="detail-image"
+                  onError={() => setDetailImgFailed(true)}
+                  className="max-h-[46dvh] w-full rounded-xl bg-black/5 object-contain dark:bg-white/10"
+                />
+              )}
+              <p
+                data-testid="detail-prompt"
+                className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-neutral-800 select-text dark:text-neutral-100"
+              >
+                {detail.prompt}
+              </p>
+              <p className="mt-3 text-xs text-neutral-400 dark:text-neutral-500">来源：awesome-gpt-image-2</p>
+            </div>
+            <div className="flex shrink-0 gap-2 border-t border-black/10 px-4 py-3 dark:border-white/10">
+              <button
+                type="button"
+                onClick={useDetailPrompt}
+                data-testid="detail-use"
+                className="flex-1 cursor-pointer rounded-full bg-violet-600 px-4 py-2.5 text-sm font-medium text-white"
+              >
+                用这个提示词
+              </button>
+              <button
+                type="button"
+                onClick={copyDetailPrompt}
+                data-testid="detail-copy"
+                className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
+              >
+                <HugeiconsIcon icon={Copy01Icon} size={16} />
+                {detailCopied ? '已复制' : '复制提示词'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
