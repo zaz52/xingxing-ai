@@ -1,10 +1,9 @@
 /**
  * 做图页：侧边栏「做图」入口打开的页面。
  * 两类能力：
- * ① 画图：输描述（或点模板填提示词），调现有 /api/chat 走
- *    codex/gpt-6.2-sol（没有时依次退到其他 codex 模型、当前模型），
- *    模型回 SVG 图片就显示出来，可下载、可再画一张。
- *    注意：出的是手写 SVG 扁平插画，不是真生图。
+ * ① 画图：输描述（或点模板填提示词），调本站 /api/image 经喜鹊
+ *    网关走 agnes-image-2.5-flash 出真图，可选 11 种尺寸，
+ *    可下载、可再画一张。
  * ② 做卡片：输文字、选卡片模板，在浏览器里把卡片渲染出来，
  *    导出 PNG。卡片模板按用途分：小红书图文 / 公众号封面 / 文字卡片。
  * 生成的图和卡片都进同一份历史（localStorage，最多 20 条）。
@@ -46,15 +45,9 @@ import {
   type CardTheme,
   type CardValues,
 } from '../data/card-templates'
-import { extractImageDataUrl } from '../lib/image-parse'
 import { downloadCardPng, downloadDataUrl } from '../lib/card-export'
-import {
-  streamServerChat,
-  uid,
-  type ServerModelInfo,
-} from '../lib/chat'
+import { generateServerImage, uid } from '../lib/chat'
 import { CardRender } from './CardRender'
-import { Markdown } from './Markdown'
 
 type HistoryItem =
   | { id: string; kind: 'generated'; prompt: string; dataUrl: string; createdAt: number }
@@ -83,18 +76,25 @@ function loadHistory(): HistoryItem[] {
   }
 }
 
-function pickImageModel(models: ServerModelInfo[], current: string | null): string | null {
-  const ids = models.map((m) => m.id)
-  if (ids.includes('magpie:codex/gpt-6.2-sol')) return 'magpie:codex/gpt-6.2-sol'
-  if (ids.includes('magpie:codex/gpt-6.2-astra')) return 'magpie:codex/gpt-6.2-astra'
-  const codex = ids.find((id) => id.startsWith('magpie:codex/'))
-  if (codex) return codex
-  return current
-}
+/** 提供方 11 种尺寸写法（与服务端 IMAGE_SIZES 一致），默认 1*1。 */
+const IMAGE_SIZES = [
+  '1*1',
+  '9*16',
+  '16*9',
+  '2K',
+  '2048*2048',
+  '2048*1080',
+  '1920*1080',
+  '4K',
+  '4096*4096',
+  '3840*2160',
+  '2160*3840',
+]
 
-function modelShort(id: string | null): string {
-  if (!id) return ''
-  return id.replace(/^magpie:/, '')
+/** 生图模型 id 去掉提供方前缀再显示，如 ai01-teleapi/agnes-image-2.5-flash → agnes-image-2.5-flash。 */
+function shortImageModel(id: string): string {
+  const slash = id.indexOf('/')
+  return slash >= 0 ? id.slice(slash + 1) : id
 }
 
 function findTheme(id: string): CardTheme {
@@ -125,12 +125,8 @@ const STYLE_CHIPS: Array<{ label: string; suffix: string }> = [
 ]
 
 export function ImagePage({
-  serverModels,
-  currentModelId,
   resetNonce,
 }: {
-  serverModels: ServerModelInfo[]
-  currentModelId: string | null
   // 侧边栏“做图”每点一次加一：不管当前在画图还是做卡片，
   // 都回到画图页（view 已是 image 时组件不重挂载，mode 不会自己复位）。
   resetNonce: number
@@ -166,18 +162,12 @@ export function ImagePage({
   const [prompt, setPrompt] = useState('')
   const [drawCat, setDrawCat] = useState<string>('all')
   const [drawQuery, setDrawQuery] = useState('')
+  const [size, setSize] = useState<string>('1*1')
   const [generating, setGenerating] = useState(false)
-  const [genText, setGenText] = useState('')
   const [resultUrl, setResultUrl] = useState<string | null>(null)
-  const [resultRaw, setResultRaw] = useState('')
   const [genError, setGenError] = useState('')
   const [genModel, setGenModel] = useState('')
   const abortRef = useRef<AbortController | null>(null)
-
-  const imageModel = useMemo(
-    () => pickImageModel(serverModels, currentModelId),
-    [serverModels, currentModelId],
-  )
 
   const drawTemplates = useMemo(() => {
     const q = drawQuery.trim()
@@ -282,40 +272,56 @@ export function ImagePage({
   async function generate() {
     const p = prompt.trim()
     if (!p || generating) return
-    const model = pickImageModel(serverModels, currentModelId)
-    if (!model) {
-      setGenError('还没有可用的模型，先等模型列表加载出来。')
-      return
-    }
     setGenerating(true)
     setGenError('')
     setResultUrl(null)
-    setResultRaw('')
-    setGenText('')
-    setGenModel(modelShort(model))
-    const full = `${p}\n\n输出要求：直接给一张 SVG 图，用 Markdown 图片格式 ![图](data:image/svg+xml,…) 呈现，不要只贴代码。`
+    setGenModel('agnes-image-2.5-flash')
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    // 服务端最长等 150 秒；这里 180 秒兜底，避免请求无限挂着。
+    const timer = window.setTimeout(() => ctrl.abort(), 180_000)
     try {
-      const text = await streamServerChat(
-        [{ role: 'user', content: full }],
-        model,
-        (d) => setGenText((prev) => prev + d),
-        ctrl.signal,
-        {},
-      )
-      const url = extractImageDataUrl(text)
-      if (url) {
-        setResultUrl(url)
-        pushHistory({ id: uid(), kind: 'generated', prompt: p, dataUrl: url, createdAt: Date.now() })
-      } else {
-        setResultRaw(text)
-      }
+      const r = await generateServerImage(p, size, ctrl.signal)
+      setResultUrl(r.imageUrl)
+      setGenModel(shortImageModel(r.model) || 'agnes-image-2.5-flash')
+      pushHistory({ id: uid(), kind: 'generated', prompt: p, dataUrl: r.imageUrl, createdAt: Date.now() })
     } catch (e) {
       setGenError(e instanceof Error ? e.message : '生成失败')
     } finally {
+      window.clearTimeout(timer)
       setGenerating(false)
       abortRef.current = null
+    }
+  }
+
+  /** 下载生成的真图：data URL 直接下；远程地址先抓成 blob 再下，
+   *  抓不到（跨域）时新标签页打开原图。 */
+  async function downloadResult() {
+    if (!resultUrl) return
+    const ext = resultUrl.startsWith('data:image/jpeg')
+      ? 'jpg'
+      : resultUrl.startsWith('data:image/webp')
+        ? 'webp'
+        : 'png'
+    const filename = `xingxing-${Date.now()}.${ext}`
+    if (resultUrl.startsWith('data:')) {
+      downloadDataUrl(resultUrl, filename)
+      return
+    }
+    try {
+      const res = await fetch(resultUrl)
+      if (!res.ok) throw new Error('下载失败')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch {
+      window.open(resultUrl, '_blank', 'noopener')
     }
   }
 
@@ -519,30 +525,40 @@ export function ImagePage({
                   </button>
                 ))}
               </div>
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">尺寸</span>
+                <div className="flex gap-2 overflow-x-auto pb-1" data-testid="image-size-picker">
+                  {IMAGE_SIZES.map((s) => (
+                    <button key={s} type="button" className={chipCls(size === s)} onClick={() => setSize(s)}>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <p className="text-xs leading-5 text-neutral-500 dark:text-neutral-400">
-                用 {imageModel ? modelShort(imageModel) : '…'} 画图；出的是手绘 SVG 扁平插画，照片感有限，扁平插画效果最好。
+                用 agnes-image-2.5-flash 真生图；出图一般要几十秒，请稍等。
               </p>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={generate}
-                  disabled={generating || !prompt.trim() || !imageModel}
+                  disabled={generating || !prompt.trim()}
                   className="flex cursor-pointer items-center gap-2 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <HugeiconsIcon icon={SparklesIcon} size={18} />
-                  {generating ? '正在画…' : '生成图片'}
+                  {generating ? '正在出图…' : '生成图片'}
                 </button>
-                {generating && genModel && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genModel} 画图中…</span>}
+                {generating && genModel && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genModel} 出图中…</span>}
               </div>
               {genError && <p className="text-sm text-red-600 dark:text-red-400">{genError}</p>}
             </div>
 
             {/* 生成结果 */}
-            {(generating || resultUrl || resultRaw) && (
+            {(generating || resultUrl) && (
               <div className="flex flex-col gap-3 rounded-2xl bg-white/55 p-4 dark:bg-black/30">
-                {generating && !resultUrl && !resultRaw && (
+                {generating && !resultUrl && (
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                    {genText ? '正在画，模型还在输出…' : '正在画…'}
+                    正在出图，一般要几十秒，请稍等…
                   </p>
                 )}
                 {resultUrl && (
@@ -556,7 +572,7 @@ export function ImagePage({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => downloadDataUrl(resultUrl, `xingxing-${Date.now()}.svg`)}
+                        onClick={() => void downloadResult()}
                         className="flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
                       >
                         <HugeiconsIcon icon={Download02Icon} size={16} />
@@ -566,7 +582,6 @@ export function ImagePage({
                         type="button"
                         onClick={() => {
                           setResultUrl(null)
-                          setResultRaw('')
                           void generate()
                         }}
                         disabled={generating}
@@ -577,14 +592,6 @@ export function ImagePage({
                       </button>
                     </div>
                   </>
-                )}
-                {!resultUrl && resultRaw && (
-                  <div>
-                    <p className="mb-2 text-sm text-neutral-500 dark:text-neutral-400">
-                      这次没解析出图，模型原文如下：
-                    </p>
-                    <Markdown content={resultRaw} />
-                  </div>
                 )}
               </div>
             )}
@@ -925,7 +932,6 @@ export function ImagePage({
                         setMode('draw')
                         setPrompt(item.prompt)
                         setResultUrl(item.dataUrl)
-                        setResultRaw('')
                       } else {
                         restoreCardHistory(item)
                       }

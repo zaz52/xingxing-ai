@@ -1635,7 +1635,7 @@ export default function App() {
         <div className="flex min-h-0 min-w-0 flex-col">
           {topBar}
           {view === 'image' ? (
-            <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
+            <ImagePage resetNonce={imageResetNonce} />
           ) : view === 'prompts' ? (
             <PromptPage onSendToChat={sendPromptToChat} />
           ) : (
@@ -1648,7 +1648,7 @@ export default function App() {
       <div className="relative flex h-full flex-col md:hidden">
         {topBar}
         {view === 'image' ? (
-          <ImagePage serverModels={serverModels} currentModelId={effectiveSelection} resetNonce={imageResetNonce} />
+          <ImagePage resetNonce={imageResetNonce} />
         ) : view === 'prompts' ? (
           <PromptPage onSendToChat={sendPromptToChat} />
         ) : (

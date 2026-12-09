@@ -253,3 +253,54 @@ export async function streamServerChat(
   if (!full) throw new Error('没有返回内容，请稍后再试')
   return full
 }
+
+export type ImageGenResult = {
+  imageUrl: string
+  /** 服务端实际用的生图模型 id（如 ai01-teleapi/agnes-image-2.5-flash）。 */
+  model: string
+  size: string
+}
+
+/**
+ * 只调本站 /api/image 出真图：服务端经喜鹊网关调上游
+ * /v1/images/generations。前端不持有 Key、不直连上游。
+ * 服务端最长等 150 秒，这里不另设超时（调用方用 AbortController
+ * 兜底）；失败时抛服务端给的中文原因，不回落 SVG。
+ */
+export async function generateServerImage(
+  prompt: string,
+  size: string,
+  signal: AbortSignal,
+): Promise<ImageGenResult> {
+  const res = await fetch('/api/image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, size }),
+    signal,
+  })
+  const data = (await res.json().catch(() => null)) as {
+    ok?: unknown
+    imageUrl?: unknown
+    model?: unknown
+    size?: unknown
+    error?: unknown
+  } | null
+  if (
+    !res.ok ||
+    !data ||
+    data.ok !== true ||
+    typeof data.imageUrl !== 'string' ||
+    !data.imageUrl
+  ) {
+    const msg =
+      data && typeof data.error === 'string' && data.error
+        ? data.error
+        : `生图失败（HTTP ${res.status}），请稍后再试`
+    throw new Error(msg)
+  }
+  return {
+    imageUrl: data.imageUrl,
+    model: typeof data.model === 'string' ? data.model : '',
+    size: typeof data.size === 'string' ? data.size : size,
+  }
+}
