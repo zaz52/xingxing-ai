@@ -63,6 +63,7 @@ import {
   stopSpeakingNow,
 } from '@/lib/voice'
 import { prefetchTextPrompts } from '@/lib/text-prompts-loader'
+import { APP_VERSION, fetchServerVersion } from '@/lib/app-version'
 import type { Attachment } from '@/lib/attachments'
 import type {
   ChatMessage,
@@ -198,6 +199,22 @@ export default function App() {
   } | null>(null)
   // 待发送的附件（图片已压缩、文本已读好），发出去后清空。
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  // 版本自更新：有新版时输入框空、无附件、没在生成就直接刷新；否则
+  // 只在输入框上方显示一条提示，点它才刷新，绝不悄悄丢掉用户正在
+  // 打的字或附件。pending/dismissed 记的是服务器版本号，× 掉后同
+  // 一个版本不再弹，等更新的版本来了再弹。
+  const [updateAvailable, setUpdateAvailable] = useState(false)
+  const updateAvailableRef = useRef(false)
+  const pendingVersionRef = useRef('')
+  const dismissedVersionRef = useRef('')
+  const sendingRef = useRef(false)
+  const attachmentsRef = useRef<Attachment[]>([])
+  useEffect(() => {
+    sendingRef.current = sending
+  }, [sending])
+  useEffect(() => {
+    attachmentsRef.current = attachments
+  }, [attachments])
   const [dragOver, setDragOver] = useState(false)
   // 联网检索开关：默认关闭；免费免 Key，点开直接用。
   const [searchOn, setSearchOn] = useState(false)
@@ -287,6 +304,44 @@ export default function App() {
   useEffect(() => {
     prefetchTextPrompts()
   }, [])
+  // 版本自更新：启动后检查一次，之后每 5 分钟一次，回到前台时再检查
+  // （桌面快捷方式从后台恢复、旧页面被重新翻出来时就靠这一项）。
+  // 服务器版本与当前运行的构建版本不同 → 有新版。检查失败（离线、
+  // 404、解析失败）一律静默，不报错不打扰；版本没变什么都不做，
+  // 不会每次打开都刷新。
+  const checkForUpdate = useCallback(async () => {
+    if (document.hidden) return
+    const serverVersion = await fetchServerVersion()
+    if (!serverVersion || serverVersion === APP_VERSION) return
+    if (serverVersion === dismissedVersionRef.current) return
+    if (updateAvailableRef.current) return
+    const idle =
+      inputRef.current.trim() === '' &&
+      attachmentsRef.current.length === 0 &&
+      !sendingRef.current
+    if (idle) {
+      window.location.reload()
+      return
+    }
+    pendingVersionRef.current = serverVersion
+    updateAvailableRef.current = true
+    setUpdateAvailable(true)
+  }, [])
+  useEffect(() => {
+    void checkForUpdate()
+    const timer = window.setInterval(
+      () => void checkForUpdate(),
+      5 * 60 * 1000,
+    )
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkForUpdate()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [checkForUpdate])
   useEffect(() => {
     voiceOnRef.current = voiceOn
   }, [voiceOn])
@@ -1259,6 +1314,36 @@ export default function App() {
               <span className="self-center text-xs text-neutral-500 dark:text-neutral-400">
                 {attachments.length}/{MAX_ATTACHMENTS}
               </span>
+            </div>
+          )}
+          {/* 发现新版本：输入框里有字或正在生成时不悄悄刷新，只显示这条
+              提示，点它才刷新；× 是暂不更新，同一个版本不再弹。 */}
+          {updateAvailable && (
+            <div
+              data-testid="update-banner"
+              className="mb-2 flex items-center gap-2 rounded-full bg-violet-600/90 px-3 py-2 text-sm text-white shadow-lg"
+            >
+              <button
+                type="button"
+                data-testid="update-now"
+                onClick={() => window.location.reload()}
+                className="min-w-0 flex-1 cursor-pointer truncate bg-transparent text-left outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                发现新版本，点这里更新
+              </button>
+              <button
+                type="button"
+                data-testid="update-dismiss"
+                aria-label="暂不更新"
+                onClick={() => {
+                  dismissedVersionRef.current = pendingVersionRef.current
+                  updateAvailableRef.current = false
+                  setUpdateAvailable(false)
+                }}
+                className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/20 outline-none hover:bg-white/30 focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <HugeiconsIcon icon={Cancel01Icon} />
+              </button>
             </div>
           )}
           <GlassCard live className="p-2">

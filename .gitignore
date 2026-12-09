@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# 构建时生成的版本标记（scripts/write-version.mjs 生成，prebuild
+# 每次构建都会重写，不进仓库）
+public/version.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
