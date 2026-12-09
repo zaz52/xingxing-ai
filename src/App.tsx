@@ -7,6 +7,7 @@ import {
   ChevronDownIcon,
   Delete02Icon,
   Download02Icon,
+  Globe02Icon,
   Menu01Icon,
   PlusSignIcon,
   Search01Icon,
@@ -30,10 +31,16 @@ import { Switch } from '@/components/liquid-glass/controls/Switch'
 import {
   NotConfiguredError,
   fetchServerStatus,
+  messageToApi,
   streamServerChat,
   titleFor,
   uid,
 } from '@/lib/chat'
+import {
+  MAX_ATTACHMENTS,
+  filesToAttachments,
+} from '@/lib/attachments'
+import type { Attachment } from '@/lib/attachments'
 import type {
   ChatMessage,
   ChatSession,
@@ -133,6 +140,20 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
   const [modelPanelOpen, setModelPanelOpen] = useState(false)
+  // 下拉面板相对触发器的位置（fixed 定位，打开时量出来）。
+  const [panelPos, setPanelPos] = useState<{
+    top: number
+    left: number
+    width: number
+  } | null>(null)
+  // 待发送的附件（图片已压缩、文本已读好），发出去后清空。
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [dragOver, setDragOver] = useState(false)
+  // 联网检索开关：默认关闭；站长没配 Brave Key 时点开会提示，不启用。
+  const [searchOn, setSearchOn] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // dragenter/dragleave 会在子元素之间反复触发，用计数器防闪烁。
+  const dragCounterRef = useRef(0)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -201,8 +222,40 @@ export default function App() {
     }
   }, [])
 
+  /**
+   * 对话记录存在访客自己浏览器里。图片缩略图占地方，浏览器存满时
+   * 先去掉旧对话里的图片再存，实在存不下就去掉全部图片只存文字，
+   * 再不行就只留内存里，绝不因为存不下就把页面弄崩。
+   */
   useEffect(() => {
-    localStorage.setItem(LS_SESSIONS, JSON.stringify(sessions))
+    const save = (list: ChatSession[]) => {
+      localStorage.setItem(LS_SESSIONS, JSON.stringify(list))
+    }
+    try {
+      save(sessions)
+      return
+    } catch {
+      // fall through
+    }
+    const stripImages = (list: ChatSession[], keepNewest: boolean) =>
+      list.map((s, i) => ({
+        ...s,
+        messages:
+          keepNewest && i === 0
+            ? s.messages
+            : s.messages.map((m) => ({ ...m, images: undefined })),
+      }))
+    try {
+      save(stripImages(sessions, true))
+      return
+    } catch {
+      // fall through
+    }
+    try {
+      save(stripImages(sessions, false))
+    } catch {
+      // 只留内存，不再报错
+    }
   }, [sessions])
 
   useEffect(() => {
@@ -221,6 +274,41 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+  }, [modelPanelOpen])
+
+  // 模型下拉面板：打开时量可见触发器的位置，面板贴在触发器正下方。
+  // 桌面和手机各渲染一个触发器（另一个 display:none），只量可见的那个。
+  useEffect(() => {
+    if (!modelPanelOpen) {
+      setPanelPos(null)
+      return
+    }
+    const measure = () => {
+      const btn = Array.from(
+        document.querySelectorAll('button[aria-label="选择模型"]'),
+      ).find((b) => {
+        const r = (b as HTMLElement).getBoundingClientRect()
+        return r.width > 0 && r.height > 0
+      }) as HTMLElement | undefined
+      if (!btn) return
+      const wrap = (btn.parentElement as HTMLElement | null) ?? btn
+      const rect = wrap.getBoundingClientRect()
+      const width = Math.min(416, window.innerWidth - 16)
+      const left = Math.max(
+        8,
+        Math.min(rect.left, window.innerWidth - width - 8),
+      )
+      setPanelPos({ top: rect.bottom + 8, left, width })
+    }
+    let raf = 0
+    raf = requestAnimationFrame(measure)
+    const t = window.setTimeout(measure, 120)
+    window.addEventListener('resize', measure)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.clearTimeout(t)
+      window.removeEventListener('resize', measure)
+    }
   }, [modelPanelOpen])
 
   useEffect(() => {
@@ -267,9 +355,74 @@ export default function App() {
     setSending(false)
   }
 
+  /** 把一批文件转成待发附件；不支持、超大只报原因，不弹假成功。 */
+  async function addFiles(list: FileList | File[]) {
+    if (sending) return
+    const files = Array.from(list)
+    if (files.length === 0) return
+    const { added, errors } = await filesToAttachments(files, attachments.length)
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added])
+    }
+    setError(errors.length > 0 ? errors[0] : '')
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((a) => a.id !== id))
+  }
+
+  /** 联网开关：站长没配 Key 时明确提示、不启用、不假装检索。 */
+  function toggleSearch() {
+    if (!searchOn && serverStatus !== null && serverStatus.searchConfigured !== true) {
+      setError('管理员尚未配置联网搜索')
+      return
+    }
+    setError('')
+    setSearchOn((v) => !v)
+  }
+
+  function onDragEnter(e: React.DragEvent) {
+    e.preventDefault()
+    if (!e.dataTransfer.types.includes('Files')) return
+    dragCounterRef.current += 1
+    setDragOver(true)
+  }
+
+  function onDragOver(e: React.DragEvent) {
+    e.preventDefault()
+    if (e.dataTransfer.types.includes('Files')) {
+      e.dataTransfer.dropEffect = 'copy'
+    }
+  }
+
+  function onDragLeave(e: React.DragEvent) {
+    e.preventDefault()
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+    if (dragCounterRef.current === 0) setDragOver(false)
+  }
+
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault()
+    dragCounterRef.current = 0
+    setDragOver(false)
+    if (sending) return
+    void addFiles(e.dataTransfer.files)
+  }
+
+  /** 剪贴板粘贴：有图片就当附件收下，文字照常粘贴进输入框。 */
+  function onPaste(e: React.ClipboardEvent) {
+    const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+      f.type.startsWith('image/'),
+    )
+    if (files.length === 0) return
+    e.preventDefault()
+    void addFiles(files)
+  }
+
   async function send(text: string) {
     const q = text.trim()
-    if (!q || sending) return
+    const atts = attachments
+    if ((!q && atts.length === 0) || sending) return
     // 没有可用真模型时不发演示回复，直接提示未接入。
     if (!serverReady || !effectiveSelection) {
       setError('管理员尚未接入模型')
@@ -282,21 +435,53 @@ export default function App() {
       setActiveId(session.id)
     }
     const sessionId = session.id
-    const userMsg: ChatMessage = { id: uid(), role: 'user', content: q }
+    // 图片存缩略图进对话记录展示；文本文件只记文件名，内容只发这一次。
+    const imageAtts = atts.filter(
+      (a) => a.kind === 'image' && a.thumbUrl,
+    )
+    const textAtts = atts.filter((a) => a.kind === 'text')
+    const userMsg: ChatMessage = {
+      id: uid(),
+      role: 'user',
+      content: q,
+      images:
+        imageAtts.length > 0
+          ? imageAtts.map((a) => ({ name: a.name, dataUrl: a.thumbUrl as string }))
+          : undefined,
+      files:
+        textAtts.length > 0
+          ? textAtts.map((a) => ({ name: a.name }))
+          : undefined,
+    }
     const assistantMsg: ChatMessage = { id: uid(), role: 'assistant', content: '' }
     updateSession(sessionId, (s) => ({
       ...s,
-      title: s.messages.length === 0 ? titleFor(q) : s.title,
+      title:
+        s.messages.length === 0
+          ? titleFor(q || atts[0]?.name || '')
+          : s.title,
       messages: [...s.messages, userMsg, assistantMsg],
     }))
     setInput('')
+    setAttachments([])
     setError('')
     setSending(true)
 
-    const history = [
-      ...session.messages,
-      userMsg,
-    ].map((m) => ({ role: m.role, content: m.content }))
+    // 发给模型的那条消息：文字后面拼上文本文件内容（标注文件名），
+    // 图片用压缩后的全尺寸图；历史消息里的图片只用缩略图。
+    const apiTextParts = [q]
+    for (const a of textAtts) {
+      apiTextParts.push(`\n\n[文件：${a.name}]\n${a.text ?? ''}`)
+    }
+    const apiText = apiTextParts.join('').trim()
+    const fullImages = imageAtts
+      .filter((a) => a.dataUrl)
+      .map((a) => ({ name: a.name, dataUrl: a.dataUrl as string }))
+    const history = [...session.messages, userMsg].map((m) =>
+      m.id === userMsg.id
+        ? messageToApi({ ...m, content: apiText }, fullImages)
+        : messageToApi(m),
+    )
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -314,6 +499,17 @@ export default function App() {
           }))
         },
         controller.signal,
+        {
+          search: searchOn,
+          onSources: (sources) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) =>
+                m.id === assistantMsg.id ? { ...m, sources } : m,
+              ),
+            }))
+          },
+        },
       )
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
@@ -483,7 +679,13 @@ export default function App() {
   )
 
   const chatArea = (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div
         ref={scrollRef}
         className="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6"
@@ -530,9 +732,35 @@ export default function App() {
                     material="tinted"
                     className="max-w-[85%] bg-violet-600 px-4 py-3 text-white"
                   >
-                    <p className="whitespace-pre-wrap break-words text-[15px] leading-7">
-                      {m.content}
-                    </p>
+                    {m.images && m.images.length > 0 && (
+                      <span className="mb-2 flex flex-wrap gap-2">
+                        {m.images.map((img) => (
+                          <img
+                            key={img.name}
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="max-h-40 max-w-full rounded-xl object-cover"
+                          />
+                        ))}
+                      </span>
+                    )}
+                    {m.files && m.files.length > 0 && (
+                      <span className="mb-2 flex flex-wrap gap-2">
+                        {m.files.map((f) => (
+                          <span
+                            key={f.name}
+                            className="rounded-full bg-white/20 px-2 py-0.5 text-xs text-white"
+                          >
+                            {f.name}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                    {m.content !== '' && (
+                      <p className="whitespace-pre-wrap break-words text-[15px] leading-7">
+                        {m.content}
+                      </p>
+                    )}
                   </GlassCard>
                 </div>
               ) : (
@@ -544,6 +772,27 @@ export default function App() {
                     <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-neutral-800 dark:text-neutral-100">
                       {m.content || (sending ? '正在思考…' : '')}
                     </p>
+                    {m.sources && m.sources.length > 0 && (
+                      <div className="mt-2 border-t border-black/10 pt-2 dark:border-white/10">
+                        <p className="mb-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                          来源
+                        </p>
+                        <ul className="flex flex-col gap-1">
+                          {m.sources.map((s) => (
+                            <li key={s.url}>
+                              <a
+                                href={s.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-xs break-all text-violet-600 underline hover:text-violet-800 dark:text-violet-300"
+                              >
+                                {s.title || s.url}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 </div>
               ),
@@ -552,13 +801,78 @@ export default function App() {
         )}
       </div>
 
+      {dragOver && !sending && (
+        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-violet-500 bg-violet-500/10">
+          <p className="rounded-full bg-violet-600 px-4 py-2 text-base font-medium text-white">
+            松手上传文件
+          </p>
+        </div>
+      )}
+
       <div className="safe-bottom px-3 pb-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
+          {attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {attachments.map((a) => (
+                <span
+                  key={a.id}
+                  className="relative flex items-center gap-1.5 rounded-xl border border-black/10 bg-white/70 py-1 pl-1.5 pr-1 text-xs text-neutral-800 dark:border-white/10 dark:bg-white/10 dark:text-neutral-100"
+                >
+                  {a.kind === 'image' && a.thumbUrl ? (
+                    <img
+                      src={a.thumbUrl}
+                      alt={a.name}
+                      className="h-11 w-11 rounded-lg object-cover"
+                    />
+                  ) : (
+                    <span className="max-w-40 truncate px-1">{a.name}</span>
+                  )}
+                  {a.kind === 'image' && (
+                    <span className="max-w-24 truncate">{a.name}</span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`去掉附件 ${a.name}`}
+                    onClick={() => removeAttachment(a.id)}
+                    className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-black/10 text-neutral-600 outline-none hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:bg-white/15 dark:text-neutral-200"
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} />
+                  </button>
+                </span>
+              ))}
+              <span className="self-center text-xs text-neutral-500 dark:text-neutral-400">
+                {attachments.length}/{MAX_ATTACHMENTS}
+              </span>
+            </div>
+          )}
           <GlassCard live className="p-2">
             <div className="flex items-end gap-2">
+              <GlassButton
+                size="md"
+                className={`shrink-0 !px-0 w-10 ${searchOn ? 'bg-violet-600 text-white' : ''}`}
+                icon={<HugeiconsIcon icon={Globe02Icon} />}
+                aria-label="联网搜索"
+                aria-pressed={searchOn}
+                title={searchOn ? '联网搜索已开启' : '联网搜索'}
+                disabled={sending}
+                onClick={toggleSearch}
+              >
+                <span className="sr-only">联网搜索</span>
+              </GlassButton>
+              <GlassButton
+                size="md"
+                className="shrink-0 !px-0 w-10"
+                icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                aria-label="添加附件"
+                disabled={sending}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <span className="sr-only">添加附件</span>
+              </GlassButton>
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
+                onPaste={onPaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
@@ -587,7 +901,7 @@ export default function App() {
                   className="shrink-0 bg-violet-600 text-white"
                   icon={<HugeiconsIcon icon={ArrowUp02Icon} />}
                   aria-label="发送"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() && attachments.length === 0}
                   onClick={() => void send(input)}
                 >
                   发送
@@ -615,6 +929,22 @@ export default function App() {
         <div className="blob blob-b right-[10%] top-[12%] size-80 bg-pink-300/50 dark:bg-pink-600/30" />
         <div className="blob blob-c bottom-[8%] left-[30%] size-96 bg-sky-300/50 dark:bg-sky-600/30" />
       </div>
+
+      {/* 附件的文件选择框只渲染一次（桌面和手机共用同一份对话区，
+          放对话区里会出现两个）；附件按钮点它打开系统文件选择。 */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md"
+        aria-label="选择要上传的文件"
+        className="hidden"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          // 同一个文件下次还能再选
+          e.target.value = ''
+        }}
+      />
 
       {/* 桌面版：左栏历史 + 顶栏换模型 + 中间对话 */}
       <div className="relative hidden h-full grid-cols-[280px_minmax(0,1fr)] md:grid">
@@ -673,15 +1003,28 @@ export default function App() {
           <button
             type="button"
             aria-label="关闭模型选择"
-            className="absolute inset-0 cursor-pointer bg-black/40"
+            className="absolute inset-0 cursor-pointer"
             onClick={() => setModelPanelOpen(false)}
           />
           <div
             role="dialog"
             aria-label="选择模型"
-            className="absolute left-1/2 top-[4.5rem] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 md:top-20"
+            className="absolute"
+            style={
+              panelPos
+                ? {
+                    top: panelPos.top,
+                    left: panelPos.left,
+                    width: panelPos.width,
+                  }
+                : {
+                    top: 72,
+                    left: 8,
+                    width: 'min(26rem, calc(100vw - 2rem))',
+                  }
+            }
           >
-            <GlassCard live className="p-2">
+            <GlassCard live className="max-h-[70vh] overflow-y-auto p-2">
               {modelOptions.map((m) => {
                 const selected = m.value === effectiveSelection
                 return (

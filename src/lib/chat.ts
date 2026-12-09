@@ -12,6 +12,8 @@ export type ChatMessage = {
   images?: ChatImage[]
   /** 用户消息里带的文本文件，只记文件名，内容只发给模型那一次。 */
   files?: { name: string }[]
+  /** 联网检索回答的来源（title + url），只在回答下方展示。 */
+  sources?: { title: string; url: string }[]
 }
 
 export type ChatSession = {
@@ -47,6 +49,8 @@ export type ServerStatus = {
   models: ServerModelInfo[]
   /** 额度数据；拿不到时为空数组，前端不显示假数字。 */
   quotas: QuotaInfo[]
+  /** 站长是否配了联网检索（BRAVE_SEARCH_API_KEY）；没配时开关不启用。 */
+  searchConfigured: boolean
 }
 
 export function uid(): string {
@@ -99,7 +103,7 @@ export function messageToApi(
 export async function fetchServerStatus(): Promise<ServerStatus> {
   try {
     const res = await fetch('/api/chat', { method: 'GET' })
-    if (!res.ok) return { configured: false, models: [], quotas: [] }
+    if (!res.ok) return { configured: false, models: [], quotas: [], searchConfigured: false }
     const data = (await res.json()) as Partial<ServerStatus>
     const models = Array.isArray(data.models)
       ? data.models.filter(
@@ -133,9 +137,10 @@ export async function fetchServerStatus(): Promise<ServerStatus> {
       configured: data.configured === true && models.length > 0,
       models,
       quotas,
+      searchConfigured: data.searchConfigured === true,
     }
   } catch {
-    return { configured: false, models: [], quotas: [] }
+    return { configured: false, models: [], quotas: [], searchConfigured: false }
   }
 }
 
@@ -149,18 +154,28 @@ export class NotConfiguredError extends Error {
 /**
  * 只调本站 /api/chat，并把访客选的模型 id 传给服务端代理，
  * 由服务端按 id 转发到对应上游。前端不持有 Key、不直连上游。
- * onToken 收到增量文本；返回完整文本。
+ * onToken 收到增量文本；opts.search 开着时把开关状态发给服务端，
+ * 服务端在流结束前发 sources 事件，onSources 收到来源列表。
+ * 返回完整文本。
  */
 export async function streamServerChat(
   history: ApiMessage[],
   modelId: string,
   onToken: (delta: string) => void,
   signal: AbortSignal,
+  opts?: {
+    search?: boolean
+    onSources?: (sources: { title: string; url: string }[]) => void
+  },
 ): Promise<string> {
   const res = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages: history, model: modelId }),
+    body: JSON.stringify({
+      messages: history,
+      model: modelId,
+      search: opts?.search === true,
+    }),
     signal,
   })
   if (res.status === 503) {
@@ -195,6 +210,21 @@ export async function streamServerChat(
       try {
         const json = JSON.parse(data) as {
           choices?: Array<{ delta?: { content?: string } }>
+          sources?: unknown
+        }
+        // 服务端在流尾发的来源列表：只认字符串 title + url，不进正文。
+        if (Array.isArray(json.sources)) {
+          const sources = json.sources
+            .filter(
+              (s): s is { title: string; url: string } =>
+                typeof s === 'object' &&
+                s !== null &&
+                typeof (s as { title?: unknown }).title === 'string' &&
+                typeof (s as { url?: unknown }).url === 'string',
+            )
+            .map((s) => ({ title: s.title, url: s.url }))
+          opts?.onSources?.(sources)
+          continue
         }
         const delta = json.choices?.[0]?.delta?.content ?? ''
         if (delta) {

@@ -85,8 +85,43 @@ Create deployment，或推一次代码触发自动部署。
 发完一条消息后刷新一次额度。
 - 没配任何变量时，网站不提供演示回复，
 并提示“管理员尚未接入模型”。
+- 发文件：输入框旁的 + 号、拖拽进对话区、粘贴剪贴板图片；图片先压缩
+再发（最长边 ≤1568px、JPEG 0.85），文本文件（.txt/.md）最多取前
+20000 字拼进消息；一次最多 3 个附件；文件内容只随请求转发，不存服务端。
+- 联网搜索：输入框旁的地球图标开关，默认关闭；开着发消息时服务端先调
+Brave Search API 检索最新内容（最近一个月内，取 5 条），拼进 system
+提示让模型优先用检索结果回答，回答下方显示可点击的“来源”链接；
+没配 Key 时开关点开会提示“管理员尚未配置联网搜索”，不编假结果；
+检索失败时正常回答，回答前加一句失败提示；开关关着时不做任何检索。
+Key 的获取和配置见下节“联网搜索（Brave Search API）”。
 
-## 备选方案：Vercel
+## 联网搜索（Brave Search API）
+
+输入框旁的地球图标开关开着发消息时，服务端先调 Brave Search API
+检索最新内容再让模型回答。Key 只放服务端，绝不写进代码。
+
+**免费拿 Key（Brave Search API 官网注册，免费档每月 2000 次）：**
+
+1. 打开 Brave Search API 官网（https://brave.com/search/api/），
+   点注册 / 申请 API Key（按页面提示建账号、订阅免费档）。
+   免费额度以官网页面为准：Brave 2026 年把免费档改成了每月 $5
+   免费额度（Search 套餐约 1000 次搜索），注册可能需要绑卡验证，
+   预付设为 0 就不会扣费。
+2. 拿到 Key 后，Cloudflare Dashboard → Pages 项目 xingxing-ai →
+   Settings → Environment variables → Production → Add variable：
+   变量名 `BRAVE_SEARCH_API_KEY`，值粘贴 Key。
+3. 保存后重新部署一次才生效：Deployments → 右上角 Create deployment，
+   或推一次代码触发自动部署。
+
+注意：
+
+- Key 只填在 Cloudflare 网页里，不要写进代码、不要发给助理。
+- 没配 Key 时访客点开联网开关会直接提示“管理员尚未配置联网搜索”，
+  不会假装检索成功、不会编来源；配好 Key 后开关才能正常用。
+- 免费额度用完当月 Brave 会报错，服务端会按
+  “检索失败”处理（正常回答 + 一句失败提示），不让对话失败。
+- 检索只取最近一个月内的内容（`freshness=pm`），每次取 5 条；
+  每次开着开关发消息都会调一次 Brave，算一次额度。
 
 1. 同样先建空仓库并推送代码。
 2. Vercel Dashboard → Add New → Project → Import 该仓库，

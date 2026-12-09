@@ -19,7 +19,8 @@
  *
  * GET  /api/chat  → { configured: boolean, models: [{ id, label, model }],
  *                     quotas: [{ provider, plan, remaining, display,
- *                                 resetsAt, unlimited }] }
+ *                                 resetsAt, unlimited }],
+ *                     searchConfigured: boolean }
  *   每次先拿配置里每个模型的 Key 去调一次上游 `${baseUrl}/models`，
  *   把上游模型展开成可选项（见 expandModels）；展开项的 label 就是
  *   上游模型 id 本身，不再用配置里的 label。拉取失败时回落到
@@ -28,8 +29,24 @@
  *   （baseUrl 本身已含 /v1；kept=1 读上次额度读数，不每次问厂商），
  *   每个 provider 只取第一个可用 window 的 remaining / display /
  *   resetsAt / unlimited；额度拿不到时 quotas 为空数组，不影响模型列表。
- * POST /api/chat  → { messages: [{ role, content }], model: "<id>" }，
- *                   流式转发到该模型对应的上游 SSE
+ *   searchConfigured 表示站长是否配了 BRAVE_SEARCH_API_KEY（联网检索）。
+ * POST /api/chat  → { messages: [{ role, content }], model: "<id>",
+ *                     search?: boolean }，流式转发到该模型对应的上游 SSE。
+ *   content 可以是字符串，也可以是 OpenAI 格式的数组
+ *   ([{type:"text",text},{type:"image_url",image_url:{url:"data:image/..."}}])，
+ *   数组原样转发给上游。图片只在请求里转发，不存服务端、不写数据库。
+ *   单张图片 data URL 超过 10MB、或非 data:image/ 地址时整条请求报 400。
+ *   search=true 时：先用最新一条用户消息调 Brave Search API 检索
+ *   （GET https://api.search.brave.com/res/v1/web/search?q=…&count=5
+ *   &freshness=pm，头 X-Subscription-Token: BRAVE_SEARCH_API_KEY，
+ *   5 秒超时），把每条的 title / url / description 拼成上下文，
+ *   以 system 消息插进发给上游的对话里，并要求模型优先用检索内容、
+ *   过时信息以检索结果为准；来源列表（title + url）在流结束前以
+ *   `data: {"sources":[...]}` 事件发给前端。没配 Key 时整条请求报 400
+ *   （管理员尚未配置联网搜索），不编假结果。检索失败（超时、接口
+ *   报错）时对话照常进行，流开头先发一句“联网检索失败，
+ *   以下回答可能不是最新信息”作为回答前缀。search 关着时行为和
+ *   现在完全一样，不调 Brave、不插上下文、不发 sources 事件。
  */
 
 type ServerModel = {
@@ -45,6 +62,8 @@ type Env = {
   AI_BASE_URL?: string
   AI_API_KEY?: string
   AI_MODEL?: string
+  /** Brave Search API Key（联网检索用，只放服务端，绝不发给前端）。 */
+  BRAVE_SEARCH_API_KEY?: string
 }
 
 type PagesContext = {
@@ -319,6 +338,188 @@ function resolveTarget(
   return found ? { ...found, label: found.model } : undefined
 }
 
+/** 单张图片 data URL 上限 10MB（按 base64 实际字节算）。 */
+const MAX_IMAGE_DATA_URL_BYTES = 10 * 1024 * 1024
+
+function dataUrlBytes(dataUrl: string): number {
+  const comma = dataUrl.indexOf(',')
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding)
+}
+
+type ApiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+/**
+ * 校验一条消息的 content：字符串要求非空；数组只保留合法的 part
+ * （text 必须带字符串 text；image_url 的 url 必须是 data:image/ 开头
+ * 且不超过 10MB），非法 part 直接丢掉；一个合法 part 都没有返回 null。
+ * 超大图片整条请求返回 null，由调用方报 400（不把超大内容发给上游）。
+ */
+function cleanContent(content: unknown): string | ApiContentPart[] | null {
+  if (typeof content === 'string') {
+    return content.trim() !== '' ? content : null
+  }
+  if (Array.isArray(content)) {
+    const parts: ApiContentPart[] = []
+    for (const p of content) {
+      if (typeof p !== 'object' || p === null) continue
+      const part = p as Record<string, unknown>
+      if (part.type === 'text' && typeof part.text === 'string') {
+        parts.push({ type: 'text', text: part.text })
+      } else if (part.type === 'image_url') {
+        const imageUrl = part.image_url
+        if (typeof imageUrl !== 'object' || imageUrl === null) continue
+        const url = (imageUrl as Record<string, unknown>).url
+        if (typeof url !== 'string' || !url.startsWith('data:image/')) continue
+        if (dataUrlBytes(url) > MAX_IMAGE_DATA_URL_BYTES) return null
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+    }
+    return parts.length > 0 ? parts : null
+  }
+  return null
+}
+
+/** 联网检索到的一条结果：只保留展示和注入上下文需要的字段。 */
+type SearchResult = {
+  title: string
+  url: string
+  description?: string
+  /** Brave 给的时间，如 "2 hours ago"；没有时不填。 */
+  age?: string
+}
+
+const BRAVE_SEARCH_URL = 'https://api.search.brave.com/res/v1/web/search'
+const SEARCH_TIMEOUT_MS = 5000
+const SEARCH_COUNT = 5
+
+/**
+ * 调 Brave Search API 检索。5 秒超时、接口报错、格式不对都返回
+ * { failed: true, results: [] }，由调用方照常对话、不编假结果。
+ * Key 只在服务端用，绝不进返回体。
+ */
+async function braveSearch(
+  apiKey: string,
+  query: string,
+): Promise<{ failed: boolean; results: SearchResult[] }> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
+  try {
+    const url =
+      `${BRAVE_SEARCH_URL}?q=${encodeURIComponent(query)}` +
+      `&count=${SEARCH_COUNT}&freshness=pm`
+    const res = await fetch(url, {
+      headers: { 'X-Subscription-Token': apiKey },
+      signal: controller.signal,
+    })
+    if (!res.ok) return { failed: true, results: [] }
+    const data: unknown = await res.json().catch(() => null)
+    if (typeof data !== 'object' || data === null) {
+      return { failed: true, results: [] }
+    }
+    const web = (data as { web?: unknown }).web
+    const list =
+      typeof web === 'object' && web !== null
+        ? (web as { results?: unknown }).results
+        : undefined
+    if (!Array.isArray(list)) return { failed: true, results: [] }
+    const results: SearchResult[] = []
+    for (const item of list) {
+      if (typeof item !== 'object' || item === null) continue
+      const entry = item as Record<string, unknown>
+      const title = asSafeString(entry.title)
+      const link = asSafeString(entry.url)
+      if (!title || !link) continue
+      results.push({
+        title,
+        url: link,
+        description: asSafeString(entry.description),
+        age: asSafeString(entry.age),
+      })
+    }
+    return { failed: false, results }
+  } catch {
+    return { failed: true, results: [] }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+/** 把检索结果拼成插进 system 提示里的上下文，要求模型优先用它。 */
+function buildSearchContext(results: SearchResult[]): string {
+  const lines = results.map((r, i) => {
+    const head = `${i + 1}. ${r.title}`
+    const meta = r.age ? `${r.url}（${r.age}）` : r.url
+    const desc = r.description ? `\n${r.description}` : ''
+    return `${head}\n${meta}${desc}`
+  })
+  return (
+    '以下是联网检索到的最新信息，请优先使用这些内容回答用户的问题；' +
+    '如果检索结果与你已有知识冲突，以检索结果为准；回答中不要编造检索结果里没有的信息。\n\n' +
+    lines.join('\n\n')
+  )
+}
+
+/** 取最后一条用户消息的文字部分（数组 content 只拼 text part）。 */
+function lastUserText(
+  messages: { role: string; content: string | ApiContentPart[] }[],
+): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role !== 'user') continue
+    if (typeof m.content === 'string') return m.content.trim()
+    return m.content
+      .filter((p) => p.type === 'text')
+      .map((p) => p.text)
+      .join('\n')
+      .trim()
+  }
+  return ''
+}
+
+/** 检索失败时先发一句提示作为回答前缀；流结束前发 sources 事件。 */
+const SEARCH_FAILED_NOTICE = '联网检索失败，以下回答可能不是最新信息\n\n'
+
+function withSearchEvents(
+  body: ReadableStream<Uint8Array>,
+  opts: { failed: boolean; sources: SearchResult[] },
+): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder()
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(controller) {
+        if (opts.failed) {
+          controller.enqueue(
+            enc.encode(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: SEARCH_FAILED_NOTICE } }],
+              })}\n\n`,
+            ),
+          )
+        }
+      },
+      transform(chunk, controller) {
+        controller.enqueue(chunk)
+      },
+      flush(controller) {
+        controller.enqueue(
+          enc.encode(
+            `data: ${JSON.stringify({
+              sources: opts.sources.map((s) => ({
+                title: s.title,
+                url: s.url,
+              })),
+            })}\n\ndata: [DONE]\n\n`,
+          ),
+        )
+      },
+    }),
+  )
+}
+
 export async function onRequestGet(context: PagesContext): Promise<Response> {
   const configured = readModels(context.env)
   // 模型列表和额度并行拉取；额度失败不影响模型列表。
@@ -331,6 +532,9 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       configured: models.length > 0,
       models: models.map((m) => ({ id: m.id, label: m.label, model: m.model })),
       quotas,
+      searchConfigured: Boolean(
+        (context.env.BRAVE_SEARCH_API_KEY ?? '').trim(),
+      ),
     },
     200,
   )
@@ -352,7 +556,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '请求格式不正确' }, 400)
   }
 
-  const req = body as { messages?: unknown; model?: unknown }
+  const req = body as { messages?: unknown; model?: unknown; search?: unknown }
   const wantedId = typeof req.model === 'string' ? req.model.trim() : ''
   const target =
     resolveTarget(models, wantedId) ??
@@ -361,21 +565,58 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '没有这个模型' }, 400)
   }
 
+  // 联网检索：开关开着才做；没配 Key 明确报错，不编假结果。
+  const wantSearch = req.search === true
+  const braveKey = (context.env.BRAVE_SEARCH_API_KEY ?? '').trim()
+  if (wantSearch && !braveKey) {
+    return json(
+      {
+        error: 'search_not_configured',
+        message: '管理员尚未配置联网搜索',
+      },
+      400,
+    )
+  }
+
   const messages = req.messages
   if (!Array.isArray(messages) || messages.length === 0) {
     return json({ error: 'bad_request', message: '缺少对话内容' }, 400)
   }
   const clean = messages
     .filter(
-      (m): m is { role: string; content: string } =>
+      (m): m is { role: string; content: unknown } =>
         typeof m === 'object' &&
         m !== null &&
         (m as { role?: unknown }).role !== 'system' &&
-        typeof (m as { content?: unknown }).content === 'string',
+        'content' in (m as Record<string, unknown>),
     )
-    .map((m) => ({ role: m.role, content: m.content }))
+    .map((m) => ({ role: m.role, content: cleanContent(m.content) }))
+    .filter(
+      (m): m is { role: string; content: string | ApiContentPart[] } =>
+        m.content !== null,
+    )
   if (clean.length === 0) {
     return json({ error: 'bad_request', message: '缺少对话内容' }, 400)
+  }
+
+  // 开了联网：先检索最新一条用户消息；检索失败不让对话失败。
+  let upstreamMessages: { role: string; content: string | ApiContentPart[] }[] =
+    clean
+  let searchFailed = false
+  let searchSources: SearchResult[] = []
+  if (wantSearch) {
+    const query = lastUserText(clean)
+    if (query) {
+      const found = await braveSearch(braveKey, query)
+      searchFailed = found.failed
+      searchSources = found.results
+      if (!found.failed && found.results.length > 0) {
+        upstreamMessages = [
+          { role: 'system', content: buildSearchContext(found.results) },
+          ...clean,
+        ]
+      }
+    }
   }
 
   let upstream: Response
@@ -388,7 +629,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       },
       body: JSON.stringify({
         model: target.model,
-        messages: clean,
+        messages: upstreamMessages,
         stream: true,
         temperature: 0.7,
       }),
@@ -405,7 +646,15 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     )
   }
 
-  return new Response(upstream.body, {
+  // 开了联网：流开头补检索失败提示（如果有）、结尾发 sources 事件；
+  // 没开联网时原样透传上游流，行为和以前完全一样。
+  const bodyOut = wantSearch
+    ? withSearchEvents(upstream.body, {
+        failed: searchFailed,
+        sources: searchSources,
+      })
+    : upstream.body
+  return new Response(bodyOut, {
     status: 200,
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
