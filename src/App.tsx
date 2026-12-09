@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
@@ -278,37 +278,49 @@ export default function App() {
 
   // 模型下拉面板：打开时量可见触发器的位置，面板贴在触发器正下方。
   // 桌面和手机各渲染一个触发器（另一个 display:none），只量可见的那个。
-  useEffect(() => {
+  const measurePanel = () => {
+    const btn = Array.from(
+      document.querySelectorAll('button[aria-label="选择模型"]'),
+    ).find((b) => {
+      const r = (b as HTMLElement).getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }) as HTMLElement | undefined
+    if (!btn) return null
+    const wrap = (btn.parentElement as HTMLElement | null) ?? btn
+    const rect = wrap.getBoundingClientRect()
+    const width = Math.min(416, window.innerWidth - 16)
+    const left = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - width - 8),
+    )
+    return { top: rect.bottom + 8, left, width }
+  }
+
+  // 打开面板前先量好位置再打开：面板第一帧就落在按钮正下方，
+  // 不会先在左上角闪一下再跳过去（之前是先渲染、下一帧才量位置）。
+  const toggleModelPanel = () => {
+    if (!modelPanelOpen) {
+      const pos = measurePanel()
+      if (pos) setPanelPos(pos)
+    }
+    setModelPanelOpen((v) => !v)
+  }
+
+  // 面板打开期间跟随窗口大小变化重算位置。useLayoutEffect 在绘制前跑，
+  // 面板不会先出现在错误位置再跳过去；量好位置之前面板不显示。
+  useLayoutEffect(() => {
     if (!modelPanelOpen) {
       setPanelPos(null)
       return
     }
-    const measure = () => {
-      const btn = Array.from(
-        document.querySelectorAll('button[aria-label="选择模型"]'),
-      ).find((b) => {
-        const r = (b as HTMLElement).getBoundingClientRect()
-        return r.width > 0 && r.height > 0
-      }) as HTMLElement | undefined
-      if (!btn) return
-      const wrap = (btn.parentElement as HTMLElement | null) ?? btn
-      const rect = wrap.getBoundingClientRect()
-      const width = Math.min(416, window.innerWidth - 16)
-      const left = Math.max(
-        8,
-        Math.min(rect.left, window.innerWidth - width - 8),
-      )
-      setPanelPos({ top: rect.bottom + 8, left, width })
+    const pos = measurePanel()
+    if (pos) setPanelPos(pos)
+    const onResize = () => {
+      const p = measurePanel()
+      if (p) setPanelPos(p)
     }
-    let raf = 0
-    raf = requestAnimationFrame(measure)
-    const t = window.setTimeout(measure, 120)
-    window.addEventListener('resize', measure)
-    return () => {
-      cancelAnimationFrame(raf)
-      window.clearTimeout(t)
-      window.removeEventListener('resize', measure)
-    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
   }, [modelPanelOpen])
 
   useEffect(() => {
@@ -565,7 +577,7 @@ export default function App() {
           aria-haspopup="dialog"
           icon={<HugeiconsIcon icon={ChevronDownIcon} />}
           iconPosition="end"
-          onClick={() => setModelPanelOpen((v) => !v)}
+          onClick={toggleModelPanel}
         >
           {selectedLabel}
         </GlassButton>
@@ -1009,7 +1021,7 @@ export default function App() {
           <div
             role="dialog"
             aria-label="选择模型"
-            className="absolute"
+            className={panelPos ? 'absolute' : 'invisible absolute'}
             style={
               panelPos
                 ? {
