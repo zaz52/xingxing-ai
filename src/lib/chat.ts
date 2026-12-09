@@ -30,6 +30,9 @@ export type ChatSession = {
   title: string
   createdAt: number
   messages: ChatMessage[]
+  /** 这个对话自己记的模型 id（服务端模型 id，如 magpie:copilot/auto）。
+      旧历史没有这个字段时沿用当前全局选的模型并补存，不丢记录。 */
+  modelId?: string
 }
 
 export type ServerModelInfo = {

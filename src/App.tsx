@@ -104,8 +104,14 @@ function loadSelection(): Selection {
   return raw ? raw : ''
 }
 
-function newSession(): ChatSession {
-  return { id: uid(), title: '新的对话', createdAt: Date.now(), messages: [] }
+function newSession(modelId?: string): ChatSession {
+  return {
+    id: uid(),
+    title: '新的对话',
+    createdAt: Date.now(),
+    messages: [],
+    ...(modelId ? { modelId } : {}),
+  }
 }
 
 /**
@@ -423,6 +429,14 @@ export default function App() {
       ? (serverModels.find((m) => m.id === effectiveSelection)?.label ?? '')
       : ''
 
+  // 当前对话真正要记的模型：优先用用户存过的选择——即使它暂时不在
+  // 服务端列表里（拉取回落时），也要原样记下来，列表拉全后自动恢复；
+  // 没存过（空串/旧版 demo 残留）时才用 pill 上临时显示的那个。
+  // 新建对话、发消息自动建对话都用它，绝不能把临时回落的第一个模型
+  // 当成用户的选择永久存下来，否则存过的选择就被顶掉了。
+  const storedSelection: Selection | undefined =
+    selection && selection !== 'demo' ? selection : undefined
+
   // 模型 id 里 "/" 前面那段就是额度归属的 provider（如 copilot/auto → copilot）。
   const quotas = serverStatus?.quotas ?? []
   function quotaFor(modelId: string): QuotaInfo | undefined {
@@ -440,6 +454,23 @@ export default function App() {
     })
   }
 
+  // 每个对话自己记一个模型：当前对话的 modelId 是选择来源。
+  // 切对话时 selection 跟着换（侧边栏点击处同步改，见下），这里是兜底——
+  // 挂载、或 activeId 经其他路径变化时也同步。selection 不变时 setState
+  // 是空操作，不会多渲染。
+  useEffect(() => {
+    if (active?.modelId) setSelection(active.modelId)
+  }, [activeId, active?.modelId])
+
+  // 旧对话没有 modelId：第一次打开沿用当前全局选的模型，并顺手存上，
+  // 之后按自己存的走。selection 还是空串时先不动，等服务端列表回来、
+  // selection 落到第一个模型后再补存。
+  useEffect(() => {
+    if (!active || active.modelId) return
+    if (!selection || selection === 'demo') return
+    updateSession(active.id, (s) => ({ ...s, modelId: selection }))
+  }, [activeId, active?.modelId, selection])
+
   useEffect(() => {
     let alive = true
     void fetchServerStatus().then((status) => {
@@ -448,13 +479,19 @@ export default function App() {
       if (status.configured && status.models.length > 0) {
         // 站长已接入模型：默认用第一个模型。
         // 只在没存过、存的是空串或演示（旧版残留）时才切到第一个；
+        // 当前对话自己已存了 modelId 时不动它（上面的同步 effect 会把
+        // selection 换成那个对话的模型），否则刚打开就把对话的模型
+        // 顶回第一个去了。
         // 存的是正常模型 id 但当前列表里没有时保留它不动——服务端
         // 拉取上游 /models 超时/失败会回落到只有配置项的那一条，
         // 此时若把存过的选择清掉，列表恢复后选择也回不来了。
         // effectiveSelection 会在这种情况下临时用第一个模型显示和
         // 发送，等下次列表拉全了，存的选择自动恢复生效。
         const stored = localStorage.getItem(LS_MODE)
-        if (stored === null || stored === '' || stored === 'demo') {
+        if (
+          (stored === null || stored === '' || stored === 'demo') &&
+          !active?.modelId
+        ) {
           setSelection(status.models[0].id)
         }
       }
@@ -624,7 +661,9 @@ export default function App() {
   function startNewChat() {
     stopSpeaking()
     setView('chat')
-    const s = newSession()
+    // 新对话沿用当前正选的模型（存过的选择优先，见 storedSelection）；
+    // 还没拉到列表时先不记，补存 effect 会在 selection 落定后给它存上。
+    const s = newSession(storedSelection ?? (effectiveSelection || undefined))
     setSessions((prev) => [s, ...prev])
     setActiveId(s.id)
     setDrawerOpen(false)
@@ -834,7 +873,10 @@ export default function App() {
     stickToBottomRef.current = true
     let session = active
     if (!session) {
-      session = newSession()
+      // 没有对话时发消息自动建一个，模型记用户存过的选择（见
+      // storedSelection），不要记临时回落的第一个模型；这次发出去
+      // 用的还是 effectiveSelection（回落时临时走第一个模型）。
+      session = newSession(storedSelection ?? effectiveSelection)
       setSessions((prev) => [session as ChatSession, ...prev])
       setActiveId(session.id)
     }
@@ -1099,6 +1141,10 @@ export default function App() {
                     onClick={() => {
                       stopSpeaking()
                       setView('chat')
+                      // 切对话时模型跟着换：这个对话存了哪个模型，
+                      // pill 和发送就用哪个；没存过的不动，补存 effect
+                      // 会把当前全局选的模型存给它。
+                      if (s.modelId) setSelection(s.modelId)
                       setActiveId(s.id)
                       setDrawerOpen(false)
                     }}
@@ -1735,7 +1781,17 @@ export default function App() {
                         role="menuitemradio"
                         aria-checked={selected}
                         onClick={() => {
+                          // 在这个对话里换模型，只改这个对话的：全局
+                          // selection 和当前对话存的 modelId 一起换，
+                          // 其他对话不动；没有对话时只换全局选择，
+                          // 下个新对话会沿用它。
                           setSelection(m.value)
+                          if (activeId) {
+                            updateSession(activeId, (s) => ({
+                              ...s,
+                              modelId: m.value,
+                            }))
+                          }
                           setModelPanelOpen(false)
                         }}
                         className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
