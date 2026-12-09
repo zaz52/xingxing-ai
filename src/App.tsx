@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
+  Camera01Icon,
   Cancel01Icon,
   CheckIcon,
   ChevronDownIcon,
@@ -10,10 +11,13 @@ import {
   Download02Icon,
   Globe02Icon,
   Menu01Icon,
+  Mic01Icon,
   PlusSignIcon,
   Search01Icon,
   SparklesIcon,
   StarIcon,
+  VolumeHighIcon,
+  VolumeMute01Icon,
 } from '@hugeicons/core-free-icons'
 import {
   GlassBadge,
@@ -42,6 +46,14 @@ import {
   MAX_ATTACHMENTS,
   filesToAttachments,
 } from '@/lib/attachments'
+import {
+  VOICE_AUTOSEND_DELAY_MS,
+  isSpeechSupported,
+  isVoiceInputSupported,
+  speakText,
+  startListening,
+  stopSpeakingNow,
+} from '@/lib/voice'
 import type { Attachment } from '@/lib/attachments'
 import type {
   ChatMessage,
@@ -53,6 +65,7 @@ import type {
 const LS_SESSIONS = 'xingxing-ai:sessions:v1'
 const LS_MODE = 'xingxing-ai:mode:v1'
 const LS_DARK = 'xingxing-ai:dark:v1'
+const LS_VOICE = 'xingxing-ai:voice:v1'
 
 type Selection = string // 服务端模型的 id；'' 表示还没选过
 
@@ -156,6 +169,31 @@ export default function App() {
   // 刚点了复制的助手消息 id：按钮显示“已复制”反馈，1.5 秒后恢复。
   const [copiedId, setCopiedId] = useState('')
   const copiedTimerRef = useRef<number | null>(null)
+  // 语音对话（浏览器内置 Web Speech API，免费免 Key）：
+  // voiceOn 是喇叭开关（默认关闭），开着时每条回答生成完读出来；
+  // listening 是正在录音，speaking 是正在播报回答。
+  const [voiceOn, setVoiceOn] = useState(
+    () => localStorage.getItem(LS_VOICE) === '1',
+  )
+  const [listening, setListening] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
+  const recognitionRef = useRef<{ stop: () => void } | null>(null)
+  const speakHandleRef = useRef<{ stop: () => void } | null>(null)
+  // 语音识别出最终结果后自动发送前留给用户纠正的等待定时器。
+  const voiceSendTimerRef = useRef<number | null>(null)
+  // 定时器触发时要读最新的输入框内容（用户可能在等待时改了文字），
+  // 不能用闭包里旧的 input。
+  const inputRef = useRef('')
+  const voiceOnRef = useRef(voiceOn)
+  useEffect(() => {
+    inputRef.current = input
+  }, [input])
+  useEffect(() => {
+    voiceOnRef.current = voiceOn
+  }, [voiceOn])
+  useEffect(() => {
+    localStorage.setItem(LS_VOICE, voiceOn ? '1' : '0')
+  }, [voiceOn])
 
   // 复制整条回答纯文本：剪贴板 API 不可用时用隐藏 textarea 兜底。
   async function copyMessage(id: string, text: string) {
@@ -180,6 +218,9 @@ export default function App() {
     copiedTimerRef.current = window.setTimeout(() => setCopiedId(''), 1500)
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // 拍照的 input：capture="environment" 让手机点开就是后置摄像头；
+  // 电脑上 capture 会被忽略，退回普通文件选择，这是正常行为。
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
   // dragenter/dragleave 会在子元素之间反复触发，用计数器防闪烁。
   const dragCounterRef = useRef(0)
 
@@ -360,6 +401,11 @@ export default function App() {
     () => () => {
       abortRef.current?.abort()
       if (timerRef.current !== null) window.clearInterval(timerRef.current)
+      recognitionRef.current?.stop()
+      if (voiceSendTimerRef.current !== null) {
+        window.clearTimeout(voiceSendTimerRef.current)
+      }
+      stopSpeakingNow()
     },
     [],
   )
@@ -379,6 +425,7 @@ export default function App() {
   }
 
   function startNewChat() {
+    stopSpeaking()
     const s = newSession()
     setSessions((prev) => [s, ...prev])
     setActiveId(s.id)
@@ -415,6 +462,102 @@ export default function App() {
   function toggleSearch() {
     setError('')
     setSearchOn((v) => !v)
+  }
+
+  /** 停掉正在播报的回答（发新消息、切对话、关喇叭开关时用）。 */
+  function stopSpeaking() {
+    speakHandleRef.current?.stop()
+    speakHandleRef.current = null
+    stopSpeakingNow()
+    setSpeaking(false)
+  }
+
+  /** 播报一条刚生成的回答：先去掉 Markdown 标记只读纯文字。 */
+  function speakReply(text: string) {
+    stopSpeaking()
+    const handle = speakText(text, {
+      onStart: () => setSpeaking(true),
+      onEnd: () => {
+        speakHandleRef.current = null
+        setSpeaking(false)
+      },
+    })
+    if (!handle) return
+    speakHandleRef.current = handle
+  }
+
+  /**
+   * 语音输入：点麦克风开始录音，按钮变红色呼吸态，识别中的文字实时
+   * 显示进输入框；识别出最终结果后留 1.5 秒给用户看文字、纠正，
+   * 时间到了自动发送。点一下麦克风可随时停。
+   * iPhone 自带 Safari 不支持 SpeechRecognition，点一下提示换 Chrome，
+   * 不要静默没反应。
+   */
+  function toggleListening() {
+    if (sending) return
+    if (listening) {
+      recognitionRef.current?.stop()
+      return
+    }
+    if (voiceSendTimerRef.current) {
+      window.clearTimeout(voiceSendTimerRef.current)
+      voiceSendTimerRef.current = null
+    }
+    if (!isVoiceInputSupported()) {
+      setError('当前浏览器不支持语音输入，请用 Chrome 试试')
+      return
+    }
+    setError('')
+    const handle = startListening({
+      onInterim: (text) => setInput(text),
+      onFinal: (text) => {
+        setInput(text)
+        if (voiceSendTimerRef.current) {
+          window.clearTimeout(voiceSendTimerRef.current)
+        }
+        voiceSendTimerRef.current = window.setTimeout(() => {
+          voiceSendTimerRef.current = null
+          const q = inputRef.current.trim()
+          if (q) void send(q)
+        }, VOICE_AUTOSEND_DELAY_MS)
+      },
+      onError: (msg) => {
+        setListening(false)
+        setError(msg)
+      },
+      onEnd: () => {
+        recognitionRef.current = null
+        setListening(false)
+      },
+    })
+    if (!handle) {
+      setError('当前浏览器不支持语音输入，请用 Chrome 试试')
+      return
+    }
+    recognitionRef.current = handle
+    setListening(true)
+  }
+
+  /**
+   * 喇叭开关：默认关闭。开着时每条回答生成完读出来；正在读的时候
+   * 这个按钮变成停止按钮，点一下停，开关本身保持开启。
+   */
+  function toggleVoice() {
+    if (speaking) {
+      stopSpeaking()
+      return
+    }
+    if (voiceOn) {
+      setVoiceOn(false)
+      stopSpeaking()
+      return
+    }
+    if (!isSpeechSupported()) {
+      setError('当前浏览器不支持语音播报')
+      return
+    }
+    setError('')
+    setVoiceOn(true)
   }
 
   function onDragEnter(e: React.DragEvent) {
@@ -459,6 +602,13 @@ export default function App() {
     const q = text.trim()
     const atts = attachments
     if ((!q && atts.length === 0) || sending) return
+    // 发新消息：停掉正在读的回答；语音识别的自动发送定时器也清掉，
+    // 避免同一句话发两次。
+    stopSpeaking()
+    if (voiceSendTimerRef.current) {
+      window.clearTimeout(voiceSendTimerRef.current)
+      voiceSendTimerRef.current = null
+    }
     // 没有可用真模型时不发演示回复，直接提示未接入。
     if (!serverReady || !effectiveSelection) {
       setError('管理员尚未接入模型')
@@ -520,8 +670,9 @@ export default function App() {
     )
     const controller = new AbortController()
     abortRef.current = controller
+    let full = ''
     try {
-      await streamServerChat(
+      full = await streamServerChat(
         history,
         effectiveSelection,
         (delta) => {
@@ -579,6 +730,8 @@ export default function App() {
     }
     setSending(false)
     refreshStatus()
+    // 喇叭开关开着时，回答生成完读出来（Markdown 标记已在播报前去掉）。
+    if (voiceOnRef.current && full.trim()) speakReply(full)
   }
 
   // 下拉面板只列服务端配好的模型，不再列演示。
@@ -667,6 +820,7 @@ export default function App() {
                     type="button"
                     className="min-w-0 flex-1 cursor-pointer truncate bg-transparent text-left outline-none"
                     onClick={() => {
+                      stopSpeaking()
                       setActiveId(s.id)
                       setDrawerOpen(false)
                     }}
@@ -900,11 +1054,11 @@ export default function App() {
             </div>
           )}
           <GlassCard live className="p-2">
-            <div className="flex items-end gap-2">
+            <div className="flex items-end gap-2 max-sm:gap-1">
               <GlassButton
                 size="md"
                 material={searchOn ? 'tinted' : 'clear'}
-                className={`shrink-0 !px-0 w-10 ${searchOn ? 'bg-[#7c3aed] text-white' : ''}`}
+                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${searchOn ? 'bg-[#7c3aed] text-white' : ''}`}
                 icon={<HugeiconsIcon icon={Globe02Icon} />}
                 aria-label="联网搜索"
                 aria-pressed={searchOn}
@@ -916,13 +1070,65 @@ export default function App() {
               </GlassButton>
               <GlassButton
                 size="md"
-                className="shrink-0 !px-0 w-10"
+                className="shrink-0 !px-0 w-10 max-sm:w-9"
                 icon={<HugeiconsIcon icon={PlusSignIcon} />}
                 aria-label="添加附件"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <span className="sr-only">添加附件</span>
+              </GlassButton>
+              <GlassButton
+                size="md"
+                className="shrink-0 !px-0 w-10 max-sm:w-9"
+                icon={<HugeiconsIcon icon={Camera01Icon} />}
+                aria-label="拍照上传"
+                title="拍照上传"
+                disabled={sending}
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <span className="sr-only">拍照上传</span>
+              </GlassButton>
+              <GlassButton
+                size="md"
+                material={listening ? 'tinted' : 'clear'}
+                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${listening ? 'bg-[#dc2626] text-white animate-pulse' : ''}`}
+                icon={<HugeiconsIcon icon={Mic01Icon} />}
+                aria-label="语音输入"
+                aria-pressed={listening}
+                title={listening ? '正在聆听，点一下停止' : '语音输入'}
+                disabled={sending}
+                onClick={toggleListening}
+              >
+                <span className="sr-only">语音输入</span>
+              </GlassButton>
+              <GlassButton
+                size="md"
+                material={speaking || voiceOn ? 'tinted' : 'clear'}
+                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${speaking ? 'bg-[#dc2626] text-white' : voiceOn ? 'bg-[#7c3aed] text-white' : ''}`}
+                icon={
+                  <HugeiconsIcon
+                    icon={
+                      speaking
+                        ? Cancel01Icon
+                        : voiceOn
+                          ? VolumeHighIcon
+                          : VolumeMute01Icon
+                    }
+                  />
+                }
+                aria-label={speaking ? '停止播报' : '语音播报'}
+                aria-pressed={voiceOn}
+                title={
+                  speaking
+                    ? '正在播报，点一下停止'
+                    : voiceOn
+                      ? '语音播报已开启'
+                      : '语音播报'
+                }
+                onClick={toggleVoice}
+              >
+                <span className="sr-only">语音播报</span>
               </GlassButton>
               <textarea
                 value={input}
@@ -947,7 +1153,7 @@ export default function App() {
                   icon={<HugeiconsIcon icon={Cancel01Icon} />}
                   onClick={stopGenerating}
                 >
-                  停止
+                  <span className="max-sm:hidden">停止</span>
                 </GlassButton>
               ) : (
                 <GlassButton
@@ -959,17 +1165,21 @@ export default function App() {
                   disabled={!input.trim() && attachments.length === 0}
                   onClick={() => void send(input)}
                 >
-                  发送
+                  <span className="max-sm:hidden">发送</span>
                 </GlassButton>
               )}
             </div>
           </GlassCard>
           <p className="mt-2 text-center text-xs text-neutral-500 dark:text-neutral-400">
-            {effectiveSelection
-              ? `已连接 ${selectedLabel}`
-              : serverStatus === null
-                ? '正在确认模型状态…'
-                : '管理员尚未接入模型'}
+            {listening
+              ? '正在聆听，说完会自动发送，发送前有 1.5 秒可以改文字'
+              : speaking
+                ? '正在朗读回答，点喇叭可停止'
+                : effectiveSelection
+                  ? `已连接 ${selectedLabel}`
+                  : serverStatus === null
+                    ? '正在确认模型状态…'
+                    : '管理员尚未接入模型'}
             {error ? ` · ${error}` : ''}
           </p>
         </div>
@@ -997,6 +1207,20 @@ export default function App() {
         onChange={(e) => {
           void addFiles(e.target.files ?? [])
           // 同一个文件下次还能再选
+          e.target.value = ''
+        }}
+      />
+      {/* 拍照的 input：只渲染一次，和上面文件选择框放一起。 */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        aria-label="拍照上传"
+        className="hidden"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          // 同一张照片下次还能再拍
           e.target.value = ''
         }}
       />
