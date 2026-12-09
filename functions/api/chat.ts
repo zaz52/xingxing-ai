@@ -38,15 +38,19 @@
  *   单张图片 data URL 超过 10MB、或非 data:image/ 地址时整条请求报 400。
  *   search=true 时：先用最新一条用户消息并行调四路免费免 Key
  *   接口检索（Google 新闻 RSS、维基百科摘要、DuckDuckGo 即时答案，
- *   再加 Bing 新闻 RSS 作新闻兜底：新闻共取最多 5 条，Google 优先、
- *   不足时 Bing 补齐），Google 8 秒、其余各 5 秒超时，单路失败不影响其他路；把标题 /
- *   链接 / 摘要拼成上下文，以 system 消息插进发给上游的对话里，并要求
- *   模型优先用检索内容、过时信息以检索结果为准；来源列表
- *   （title + url）在流结束前以 `data: {"sources":[...]}` 事件发给
- *   前端。四路都查不到时对话照常进行，流开头先发一句“联网检索失败，
- *   以下回答可能不是最新信息”作为回答前缀，不编假结果。search 关着
- *   时行为和现在完全一样，不检索、不插上下文、不发 sources 事件。
- *   临时诊断端点见 functions/api/debug-search.ts（诊断完即删）。
+ *   再加 Bing 新闻 RSS 作新闻兜底）；问句是“今天有什么新闻”这类
+ *   通用新闻问法时，Google 改调新闻头条 RSS（不是按“今天”关键词
+ *   搜，否则会命中标题里带“今天”二字的旧文章），Bing 仍走关键词
+ *   搜索兜底。新闻按 pubDate 倒序取最新 5 条；拼上下文时每条带发布
+ *   日期，并写明当天日期、只引用当天发布的条目当“今天的新闻”，
+ *   没有当天条目时如实说最新可查到的是哪一天的。Google 8 秒、其余
+ *   各 5 秒超时，单路失败不影响其他路；把标题 / 链接 / 摘要拼成
+ *   上下文，以 system 消息插进发给上游的对话里，并要求模型优先用
+ *   检索内容、过时信息以检索结果为准；来源列表（title + url）在流
+ *   结束前以 `data: {"sources":[...]}` 事件发给前端。四路都查不到
+ *   时对话照常进行，流开头先发一句“联网检索失败，以下回答可能不
+ *   是最新信息”作为回答前缀，不编假结果。search 关着时行为和现在
+ *   完全一样，不检索、不插上下文、不发 sources 事件。
  */
 
 type ServerModel = {
@@ -494,6 +498,7 @@ function xmlTag(xml: string, tag: string): string | undefined {
 }
 
 const GOOGLE_NEWS_URL = 'https://news.google.com/rss/search'
+const GOOGLE_NEWS_HEADLINE_URL = 'https://news.google.com/rss'
 const BING_NEWS_URL = 'https://www.bing.com/news/search'
 const NEWS_COUNT = 5
 
@@ -501,6 +506,79 @@ function googleNewsUrl(query: string): string {
   // 更轻的请求：只留 q/hl/gl，去掉 ceid（2026-12-09 诊断：带 ceid 的
   // 请求从 Cloudflare 边缘 5 秒无响应，改轻量参数 + 8 秒超时再测）。
   return `${GOOGLE_NEWS_URL}?q=${encodeURIComponent(query)}&hl=zh-CN&gl=CN`
+}
+
+/** Google 新闻头条 RSS：当日头条，不带关键词。
+ *  注意：头条地址按标准形式带 ceid；2026-12-09 诊断曾发现带 ceid 的
+ *  关键词搜索请求从 Cloudflare 边缘 5 秒无响应，头条地址是否同样
+ *  受影响以上线实测为准（Google 超时时 Bing 关键词搜索仍会兜底）。 */
+function googleNewsHeadlineUrl(): string {
+  return `${GOOGLE_NEWS_HEADLINE_URL}?hl=zh-CN&gl=CN&ceid=CN:zh-Hans`
+}
+
+/** “今天有什么新闻”类通用新闻问法：问句里同时出现时间词
+ *  （今天/最新/最近/刚才）和新闻词（新闻/热点/大事/发生了什么），
+ *  且去掉这些词和填充词（有/什么/吗/请问……）后不剩任何实质内容。
+ *  带具体主题的问法（“今天苹果公司有什么新闻”剩“苹果公司”）不算，
+ *  仍走关键词搜索。 */
+const TODAY_NEWS_TIME_WORDS = [
+  '今天',
+  '今日',
+  '最新',
+  '最近',
+  '刚才',
+  '刚刚',
+  '现在',
+  '目前',
+]
+const TODAY_NEWS_NEWS_WORDS = [
+  '新闻',
+  '热点',
+  '大事',
+  '发生了什么',
+  '发生什么',
+  '头条',
+  '资讯',
+  '新鲜事',
+]
+const TODAY_NEWS_FILLER_WORDS = [
+  '请问',
+  '帮我',
+  '告诉我',
+  '说说',
+  '讲讲',
+  '给我',
+  '看一下',
+  '一下',
+  '什么事',
+  '事情',
+  '什么',
+  '哪些',
+  '有',
+  '吗',
+  '了',
+  '的',
+  '呢',
+  '啊',
+  '吧',
+  '是',
+  '发生',
+]
+
+function isTodayNewsQuery(query: string): boolean {
+  const q = query.trim()
+  if (!TODAY_NEWS_TIME_WORDS.some((w) => q.includes(w))) return false
+  if (!TODAY_NEWS_NEWS_WORDS.some((w) => q.includes(w))) return false
+  let rest = q
+  for (const w of [
+    ...TODAY_NEWS_TIME_WORDS,
+    ...TODAY_NEWS_NEWS_WORDS,
+    ...TODAY_NEWS_FILLER_WORDS,
+  ]) {
+    rest = rest.split(w).join('')
+  }
+  rest = rest.replace(/[\s，。？！、；：,.?!:;~～]+/g, '')
+  return rest.length === 0
 }
 
 function bingNewsUrl(query: string): string {
@@ -533,9 +611,14 @@ function rawSampleOf(text: string | null): string {
   return text ? text.slice(0, 300) : ''
 }
 
-/** Google 新闻 RSS：取最多 5 条（title、link、pubDate），8 秒超时。 */
-async function googleNewsSearch(query: string): Promise<SourceRun> {
-  const url = googleNewsUrl(query)
+/** Google 新闻 RSS：取最多 5 条（title、link、pubDate），8 秒超时。
+ *  通用新闻问法（“今天有什么新闻”）调头条 RSS，不带关键词；
+ *  其余问法走关键词搜索。 */
+async function googleNewsSearch(
+  query: string,
+  headline = false,
+): Promise<SourceRun> {
+  const url = headline ? googleNewsHeadlineUrl() : googleNewsUrl(query)
   const out = await fetchTextDetailed(url, {
     timeoutMs: GOOGLE_NEWS_TIMEOUT_MS,
   })
@@ -730,15 +813,17 @@ async function duckDuckGoSearch(query: string): Promise<SourceRun> {
 /**
  * 免费免 Key 联网检索：Google 新闻 RSS、维基百科摘要、DuckDuckGo
  * 即时答案、Bing 新闻 RSS 四路并行调，Google 8 秒、其余各 5 秒超时；
- * 单路失败不影响其他路。新闻共取最多 5 条：Google 优先、不足时
- * Bing 补齐；结果按 URL 去重，顺序是新闻、百科、网页。
- * 四路都空时 failed=true，由调用方按“检索失败”降级处理。
- * diagnostics 是每路的状态码 / 错误信息 / 条数 / 响应原文前 300 字，
- * 供诊断端点直接用。
+ * 单路失败不影响其他路。通用新闻问法（“今天有什么新闻”）时 Google
+ * 改调头条 RSS（不带关键词，否则会命中标题含“今天”的旧文章），
+ * Bing 仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条（去重后），
+ * 没有 pubDate 的排最后。四路都空时 failed=true，由调用方按“检索
+ * 失败”降级处理。diagnostics 是每路的状态码 / 错误信息 / 条数 /
+ * 响应原文前 300 字（诊断用，诊断端点已删，字段保留供内部排障）。
  */
 async function runSearchSources(query: string): Promise<{
   results: SearchResult[]
   diagnostics: SourceDiag[]
+  isTodayNews: boolean
 }> {
   const empty = (source: SourceDiag['source'], url: string): SourceRun => ({
     results: [],
@@ -751,8 +836,14 @@ async function runSearchSources(query: string): Promise<{
       rawSample: '',
     },
   })
+  const isTodayNews = isTodayNewsQuery(query)
+  const googleUrl = isTodayNews
+    ? googleNewsHeadlineUrl()
+    : googleNewsUrl(query)
   const [google, bing, wiki, ddg] = await Promise.all([
-    googleNewsSearch(query).catch(() => empty('google', googleNewsUrl(query))),
+    googleNewsSearch(query, isTodayNews).catch(() =>
+      empty('google', googleUrl),
+    ),
     bingNewsSearch(query).catch(() => empty('bing', bingNewsUrl(query))),
     wikipediaSearch(query).catch(() =>
       empty(
@@ -768,13 +859,16 @@ async function runSearchSources(query: string): Promise<{
     ),
   ])
   const diagnostics = [google.diag, bing.diag, wiki.diag, ddg.diag]
-  // 新闻：Google 优先、不足 5 条时 Bing 补齐；URL 去重。
-  const news: SearchResult[] = []
-  for (const r of [...google.results, ...bing.results]) {
-    if (news.length >= NEWS_COUNT) break
-    if (news.some((n) => n.url === r.url)) continue
-    news.push(r)
-  }
+  // 新闻：Google + Bing 合并、按 URL 去重、按 pubDate 倒序取最新 5 条。
+  const seenNews = new Set<string>()
+  const news = [...google.results, ...bing.results]
+    .filter((r) => {
+      if (seenNews.has(r.url)) return false
+      seenNews.add(r.url)
+      return true
+    })
+    .sort((a, b) => newsTime(b) - newsTime(a))
+    .slice(0, NEWS_COUNT)
   const seen = new Set<string>()
   const results: SearchResult[] = []
   for (const r of [...news, ...wiki.results, ...ddg.results]) {
@@ -782,45 +876,57 @@ async function runSearchSources(query: string): Promise<{
     seen.add(r.url)
     results.push(r)
   }
-  return { results, diagnostics }
+  return { results, diagnostics, isTodayNews }
+}
+
+/** 新闻发布时间戳（毫秒）：pubDate 解析不到时为 0，排序时排最后。 */
+function newsTime(r: SearchResult): number {
+  if (!r.age) return 0
+  const t = Date.parse(r.age)
+  return Number.isNaN(t) ? 0 : t
 }
 
 async function freeSearch(query: string): Promise<{
   failed: boolean
   results: SearchResult[]
   diagnostics: SourceDiag[]
+  isTodayNews: boolean
 }> {
   const run = await runSearchSources(query)
   return {
     failed: run.results.length === 0,
     results: run.results,
     diagnostics: run.diagnostics,
+    isTodayNews: run.isTodayNews,
   }
 }
 
-/**
- * 诊断用：并行调四路免费检索接口，返回每路的状态码 / 错误信息 /
- * 条数和首条标题，外加响应正文前 300 个字符（rawSample，失败/超时
- * 时为空）。不返回任何密钥（四个接口本来就免 Key）。
- * 只供临时诊断端点 /api/debug-search 用，诊断完即删除。
- */
-export async function diagnoseSearch(query: string): Promise<{
-  query: string
-  failed: boolean
-  total: number
-  sources: SourceDiag[]
-}> {
-  const run = await runSearchSources(query)
-  return {
-    query,
-    failed: run.results.length === 0,
-    total: run.results.length,
-    sources: run.diagnostics,
-  }
+/** 北京时间今天的日期（服务端是 UTC，用 Asia/Shanghai 换算）：
+ *  供检索上下文里写明“今天是哪一天”，让模型按发布日期判断新旧。 */
+function todayBeijing(): { iso: string; zh: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .formatToParts(new Date())
+    .reduce<Record<string, string>>((acc, p) => {
+      acc[p.type] = p.value
+      return acc
+    }, {})
+  const iso = `${parts.year}-${parts.month}-${parts.day}`
+  return { iso, zh: `${parts.year}年${Number(parts.month)}月${Number(parts.day)}日` }
 }
 
-/** 把检索结果拼成插进 system 提示里的上下文，要求模型优先用它。 */
-function buildSearchContext(results: SearchResult[]): string {
+/** 把检索结果拼成插进 system 提示里的上下文，要求模型优先用它。
+ *  每条新闻都带发布日期；通用新闻问法时明确要求只引用当天发布的
+ *  条目当“今天的新闻”，没有当天条目时如实说最新可查到的是哪一天的，
+ *  不要把旧新闻包装成今天的新闻。 */
+function buildSearchContext(
+  results: SearchResult[],
+  opts: { today: { iso: string; zh: string }; isTodayNews: boolean },
+): string {
   const labels: Record<SearchResult['kind'], string> = {
     news: '最新新闻',
     wiki: '维基百科',
@@ -838,8 +944,12 @@ function buildSearchContext(results: SearchResult[]): string {
     })
     sections.push(`【${labels[kind]}】\n${lines.join('\n\n')}`)
   }
+  const dateGuard = opts.isTodayNews
+    ? `今天是 ${opts.today.zh}（${opts.today.iso}，北京时间）。下面【最新新闻】每条都标了发布日期：只引用当天（${opts.today.iso}）发布的条目来回答“今天的新闻”；如果没有任何一条是今天发布的，如实说最新可查到的新闻是哪一天的，不要把旧新闻包装成今天的新闻。`
+    : `今天是 ${opts.today.zh}（${opts.today.iso}，北京时间）。每条新闻都标了发布日期，回答时按实际发布日期说，不要把旧闻说成新消息。`
   return (
-    '以下是联网检索到的最新信息，请优先使用这些内容回答用户的问题；' +
+    dateGuard +
+    '\n\n以下是联网检索到的最新信息，请优先使用这些内容回答用户的问题；' +
     '如果检索结果与你已有知识冲突，以检索结果为准；回答中不要编造检索结果里没有的信息。\n\n' +
     sections.join('\n\n')
   )
@@ -983,7 +1093,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       searchSources = found.results
       if (!found.failed && found.results.length > 0) {
         upstreamMessages = [
-          { role: 'system', content: buildSearchContext(found.results) },
+          {
+            role: 'system',
+            content: buildSearchContext(found.results, {
+              today: todayBeijing(),
+              isTodayNews: found.isTodayNews,
+            }),
+          },
           ...clean,
         ]
       }

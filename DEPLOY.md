@@ -91,29 +91,30 @@ Create deployment，或推一次代码触发自动部署。
 - 联网搜索：免费免 Key，不用注册、不用配任何东西；输入框旁的地球
   图标开关，默认关闭；开着发消息时服务端并行调 Google 新闻 RSS、
   维基百科摘要、DuckDuckGo 即时答案，再加 Bing 新闻 RSS 作新闻兜底
-  （新闻共取最多 5 条，Google 优先、不足时 Bing 补齐），拼进 system
+  （新闻按发布时间倒序取最新 5 条），拼进 system
   提示让模型优先用检索结果回答，回答下方显示可点击的“来源”链接；
   四路都查不到时正常回答，回答前加一句失败提示；开关关着时不做
-  任何检索。
+  任何检索。问“今天有什么新闻”这类通用新闻问法时 Google 改调新闻
+  头条 RSS，上下文里写明当天日期、只引用当天发布的条目。
 
 ## 联网搜索（免费免 Key）
 
 输入框旁的地球图标开关开着发消息时，服务端并行调四路免费免 Key
 接口检索再让模型回答，不用注册、不用 Key、不用配环境变量：
 
-- Google 新闻 RSS（`news.google.com/rss/search`）：最新新闻；
+- Google 新闻 RSS（`news.google.com/rss/search`）：最新新闻；问
+  “今天有什么新闻”这类通用新闻问法时改调头条 RSS
+  （`news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans`），不带
+  关键词——按“今天”关键词搜会命中标题含“今天”的旧文章；
 - Bing 新闻 RSS（`bing.com/news/search?format=rss`）：新闻兜底，
-  新闻共取最多 5 条，Google 优先、不足时 Bing 补齐；
+  仍走关键词搜索；新闻共取最新 5 条，按发布时间（pubDate）倒序，
+  Google 和 Bing 合并去重后排序；
 - 维基百科摘要（`zh.wikipedia.org/api/rest_v1/page/summary`）：事实类问题；
 - DuckDuckGo 即时答案（`api.duckduckgo.com`）：摘要 + 相关主题。
 
-临时诊断端点 `GET /api/debug-search?q=<问题>`（`functions/api/debug-search.ts`）：
-直接在浏览器打开就能看清是哪一路在 Cloudflare 边缘被挡——返回每路的
-HTTP 状态码（`status`）、错误信息（`error`，如 `timeout` / `http 403`）、
-拿到条数（`count`）和首条标题（`sample`），外加响应正文前 300 个字符
-（`rawSample`，失败/超时时为空），以及 `failed` / `total`。
-例如：`https://ai.weiyiai.top/api/debug-search?q=%E4%BB%8A%E5%A4%A9%E6%9C%89%E4%BB%80%E4%B9%88%E6%96%B0%E9%97%BB`
-诊断完就删掉这个端点文件及本节说明，不要留在生产环境。
+新鲜度：拼进 system 提示的上下文会写明当天日期（北京时间），通用
+新闻问法时明确要求模型只引用当天发布的条目当“今天的新闻”，没有
+当天条目时如实说最新可查到的是哪一天的，不要把旧新闻包装成今天的。
 
 注意：
 
@@ -125,8 +126,10 @@ HTTP 状态码（`status`）、错误信息（`error`，如 `timeout` / `http 40
   开关关着时不做任何检索。
 - 维基百科请求带浏览器级 User-Agent + `Accept: application/json`
   （2026-12-09 诊断：不带 UA 的请求从 Cloudflare 边缘被维基回 403）。
-- Google 新闻 RSS 请求只留 `q/hl/gl` 参数（去掉了 `ceid`），
-  2026-12-09 诊断：带 `ceid` 的请求从 Cloudflare 边缘 5 秒无响应。
+- Google 新闻关键词搜索请求只留 `q/hl/gl` 参数（去掉了 `ceid`），
+  2026-12-09 诊断：带 `ceid` 的请求从 Cloudflare 边缘 5 秒无响应；
+  头条 RSS 按标准地址保留了 `ceid`，是否同样受影响以上线实测为准
+  （Google 超时时 Bing 关键词搜索仍会兜底）。
 
 1. 同样先建空仓库并推送代码。
 2. Vercel Dashboard → Add New → Project → Import 该仓库，
