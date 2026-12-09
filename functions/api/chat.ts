@@ -36,18 +36,19 @@
  *   ([{type:"text",text},{type:"image_url",image_url:{url:"data:image/..."}}])，
  *   数组原样转发给上游。图片只在请求里转发，不存服务端、不写数据库。
  *   单张图片 data URL 超过 10MB、或非 data:image/ 地址时整条请求报 400。
- *   search=true 时：先用最新一条用户消息并行调四路免费免 Key
+ *   search=true 时：先用最新一条用户消息并行调六路免费免 Key
  *   接口检索（Google 新闻 RSS、维基百科摘要、DuckDuckGo 即时答案，
- *   再加 Bing 新闻 RSS 作新闻兜底）；问句是“今天有什么新闻”这类
- *   通用新闻问法时，Google 改调新闻头条 RSS（不是按“今天”关键词
- *   搜，否则会命中标题里带“今天”二字的旧文章），Bing 仍走关键词
- *   搜索兜底。新闻按 pubDate 倒序取最新 5 条；拼上下文时每条带发布
+ *   再加 Bing 新闻 RSS 作新闻兜底，以及 Bing 网页抓取、DuckDuckGo
+ *   lite 抓取两路免费爬虫，让一般网页内容也能搜到）；问句是“今天有
+ *   什么新闻”这类通用新闻问法时，Google 改调新闻头条 RSS（不是按
+ *   “今天”关键词搜，否则会命中标题里带“今天”二字的旧文章），Bing
+ *   仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条；拼上下文时每条带发布
  *   日期，并写明当天日期、只引用当天发布的条目当“今天的新闻”，
  *   没有当天条目时如实说最新可查到的是哪一天的。Google 8 秒、其余
  *   各 5 秒超时，单路失败不影响其他路；把标题 / 链接 / 摘要拼成
  *   上下文，以 system 消息插进发给上游的对话里，并要求模型优先用
  *   检索内容、过时信息以检索结果为准；来源列表（title + url）在流
- *   结束前以 `data: {"sources":[...]}` 事件发给前端。四路都查不到
+ *   结束前以 `data: {"sources":[...]}` 事件发给前端。六路都查不到
  *   时对话照常进行，流开头先发一句“联网检索失败，以下回答可能不
  *   是最新信息”作为回答前缀，不编假结果。search 关着时行为和现在
  *   完全一样，不检索、不插上下文、不发 sources 事件。
@@ -394,6 +395,9 @@ type SearchResult = {
   age?: string
   /** 结果来源：news=Google 新闻、wiki=维基百科、web=DuckDuckGo。 */
   kind: 'news' | 'wiki' | 'web'
+  /** 网页类结果的来源标注（如“Bing 网页”“DuckDuckGo Lite”），
+   *  拼上下文时标在标题后面；新闻和百科不填。 */
+  source?: string
 }
 
 const SEARCH_TIMEOUT_MS = 5000
@@ -402,7 +406,7 @@ const GOOGLE_NEWS_TIMEOUT_MS = 8000
 
 /** 某一路免费检索接口的诊断结果：状态码 / 失败原因 / 拿到条数。 */
 type SourceDiag = {
-  source: 'google' | 'bing' | 'wiki' | 'ddg'
+  source: 'google' | 'bing' | 'wiki' | 'ddg' | 'bingweb' | 'ddglite'
   url: string
   /** HTTP 状态码；超时或网络错误时为 null。 */
   status: number | null
@@ -414,7 +418,7 @@ type SourceDiag = {
   sample?: string
   /** 响应正文前 300 个字符（失败/超时/无正文时为空串），
    *  用来亲眼看 Bing 这类“200 但 0 条”到底回了什么；不含任何密钥
-   *  （四路本来就免 Key）。 */
+   *  （六路本来就免 Key）。 */
   rawSample: string
 }
 
@@ -810,15 +814,174 @@ async function duckDuckGoSearch(query: string): Promise<SourceRun> {
   }
 }
 
+const SEARCH_WEB_COUNT = 5
+
+/** 免费爬虫用的桌面浏览器请求头：Bing 网页和 DDG lite 不带 UA 时
+ *  常回反爬页面（DDG lite 从本机实测会回 202 挑战页，解析不到结果
+ *  时当作 0 条，不拖垮整路检索）。 */
+const SCRAPE_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+}
+
+/** 去 HTML 标签、解实体、压空白；标题和摘要清洗共用。 */
+function stripHtml(s: string): string {
+  return decodeXml(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+}
+
+function bingWebUrl(query: string): string {
+  return `https://www.bing.com/search?q=${encodeURIComponent(query)}`
+}
+
+/** 解 Bing 跳转链接 /ck/a?...&u=a1<base64url>：u= 后是 base64url 编码
+ *  的真实地址（a1 是版本前缀，解码前去掉）；解码失败或解出的不是
+ *  http(s) 地址时返回原链接本身当来源链接。 */
+function decodeBingRedirect(href: string): string {
+  try {
+    const url = new URL(href, 'https://www.bing.com')
+    if (!url.pathname.startsWith('/ck/a')) return href
+    const u = url.searchParams.get('u')
+    if (!u) return href
+    const body = u.startsWith('a1') ? u.slice(2) : u
+    const b64 = body.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
+    const decoded = atob(padded)
+    return /^https?:\/\//.test(decoded) ? decoded : href
+  } catch {
+    return href
+  }
+}
+
+/** 解析 Bing 网页搜索 HTML：每条结果是 <li class="b_algo"> 块，
+ *  里面 <h2><a href="..."> 是标题和链接，<div class="b_caption"> 里
+ *  的 <p> 是摘要。取最多 limit 条；没有 b_algo 块（反爬页）时返回空。 */
+function parseBingWebHtml(html: string, limit: number): SearchResult[] {
+  const results: SearchResult[] = []
+  const blocks =
+    html.match(/<li class="b_algo(?=["\s>])[^>]*>([\s\S]*?)<\/li>/g) ?? []
+  for (const block of blocks) {
+    if (results.length >= limit) break
+    const a = block.match(
+      /<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/,
+    )
+    if (!a) continue
+    const title = stripHtml(a[2])
+    if (!title) continue
+    const href = decodeBingRedirect(decodeXml(a[1]))
+    if (!/^https?:\/\//.test(href)) continue
+    const cap = block.match(
+      /<div class="b_caption"[^>]*>([\s\S]*?)<\/div>/,
+    )
+    let description: string | undefined
+    if (cap) {
+      const p = cap[1].match(/<p[^>]*>([\s\S]*?)<\/p>/)
+      const text = stripHtml(p ? p[1] : cap[1])
+      if (text) description = text
+    }
+    results.push({ title, url: href, description, kind: 'web', source: 'Bing 网页' })
+  }
+  return results
+}
+
+/** Bing 网页抓取：带桌面浏览器 UA 请求 www.bing.com/search，解析
+ *  b_algo 结果块，取标题、链接、摘要，最多 5 条。 */
+async function bingWebSearch(query: string): Promise<SourceRun> {
+  const url = bingWebUrl(query)
+  const out = await fetchTextDetailed(url, { headers: SCRAPE_HEADERS })
+  const base = {
+    source: 'bingweb' as const,
+    url,
+    status: out.status,
+    error: out.error,
+    rawSample: rawSampleOf(out.text),
+  }
+  if (!out.text) return { results: [], diag: { ...base, count: 0 } }
+  const results = parseBingWebHtml(out.text, SEARCH_WEB_COUNT)
+  return {
+    results,
+    diag: { ...base, count: results.length, sample: results[0]?.title },
+  }
+}
+
+function ddgLiteUrl(query: string): string {
+  return `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`
+}
+
+/** 解析 DuckDuckGo lite HTML：每条结果是 <a class="result-link">，
+ *  同条结果后跟 <td class="result-snippet"> 摘要（单双引号都认）。
+ *  摘要只在下一个 result-link 之前找，避免串到下一条；没有
+ *  result-link（反爬页）时返回空。取最多 limit 条。 */
+function parseDdgLiteHtml(html: string, limit: number): SearchResult[] {
+  const results: SearchResult[] = []
+  const linkRe =
+    /<a[^>]*class=["']result-link["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/g
+  const links: { href: string; title: string; start: number; end: number }[] =
+    []
+  let m: RegExpExecArray | null
+  while ((m = linkRe.exec(html)) !== null) {
+    links.push({
+      href: m[1],
+      title: stripHtml(m[2]),
+      start: m.index,
+      end: m.index + m[0].length,
+    })
+  }
+  for (let i = 0; i < links.length && results.length < limit; i++) {
+    const link = links[i]
+    if (!link.title) continue
+    const href = decodeXml(link.href)
+    if (!/^https?:\/\//.test(href)) continue
+    // 摘要只在“本条链接结束处 → 下一条链接开始处”这段里找，避免串到下一条。
+    const segEnd = i + 1 < links.length ? links[i + 1].start : html.length
+    const seg = html.slice(link.end, segEnd)
+    const snip = seg.match(
+      /<td[^>]*class=["']result-snippet["'][^>]*>([\s\S]*?)<\/td>/,
+    )
+    const description = snip ? stripHtml(snip[1]) : undefined
+    results.push({
+      title: link.title,
+      url: href,
+      description: description || undefined,
+      kind: 'web',
+      source: 'DuckDuckGo Lite',
+    })
+  }
+  return results
+}
+
+/** DuckDuckGo lite 抓取：带 UA 请求 lite.duckduckgo.com/lite/，解析
+ *  result-link 和 result-snippet，最多 5 条。 */
+async function ddgLiteSearch(query: string): Promise<SourceRun> {
+  const url = ddgLiteUrl(query)
+  const out = await fetchTextDetailed(url, { headers: SCRAPE_HEADERS })
+  const base = {
+    source: 'ddglite' as const,
+    url,
+    status: out.status,
+    error: out.error,
+    rawSample: rawSampleOf(out.text),
+  }
+  if (!out.text) return { results: [], diag: { ...base, count: 0 } }
+  const results = parseDdgLiteHtml(out.text, SEARCH_WEB_COUNT)
+  return {
+    results,
+    diag: { ...base, count: results.length, sample: results[0]?.title },
+  }
+}
+
 /**
  * 免费免 Key 联网检索：Google 新闻 RSS、维基百科摘要、DuckDuckGo
- * 即时答案、Bing 新闻 RSS 四路并行调，Google 8 秒、其余各 5 秒超时；
- * 单路失败不影响其他路。通用新闻问法（“今天有什么新闻”）时 Google
- * 改调头条 RSS（不带关键词，否则会命中标题含“今天”的旧文章），
- * Bing 仍走关键词搜索兜底。新闻按 pubDate 倒序取最新 5 条（去重后），
- * 没有 pubDate 的排最后。四路都空时 failed=true，由调用方按“检索
- * 失败”降级处理。diagnostics 是每路的状态码 / 错误信息 / 条数 /
- * 响应原文前 300 字（诊断用，诊断端点已删，字段保留供内部排障）。
+ * 即时答案、Bing 新闻 RSS、Bing 网页抓取、DuckDuckGo lite 抓取六路
+ * 并行调，Google 8 秒、其余各 5 秒超时；单路失败不影响其他路。
+ * 通用新闻问法（“今天有什么新闻”）时 Google 改调头条 RSS（不带
+ * 关键词，否则会命中标题含“今天”的旧文章），Bing 仍走关键词搜索
+ * 兜底。新闻按 pubDate 倒序取最新 5 条（去重后），没有 pubDate 的
+ * 排最后；网页类结果（DDG 即时答案、Bing 网页、DDG lite）按 URL
+ * 去重后排在新闻、百科后面。六路都空时 failed=true，由调用方按
+ * “检索失败”降级处理。diagnostics 是每路的状态码 / 错误信息 /
+ * 条数 / 响应原文前 300 字（诊断用，诊断端点已删，字段保留供内部排障）。
  */
 async function runSearchSources(query: string): Promise<{
   results: SearchResult[]
@@ -840,7 +1003,7 @@ async function runSearchSources(query: string): Promise<{
   const googleUrl = isTodayNews
     ? googleNewsHeadlineUrl()
     : googleNewsUrl(query)
-  const [google, bing, wiki, ddg] = await Promise.all([
+  const [google, bing, wiki, ddg, bingWeb, ddgLite] = await Promise.all([
     googleNewsSearch(query, isTodayNews).catch(() =>
       empty('google', googleUrl),
     ),
@@ -857,8 +1020,17 @@ async function runSearchSources(query: string): Promise<{
         `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1`,
       ),
     ),
+    bingWebSearch(query).catch(() => empty('bingweb', bingWebUrl(query))),
+    ddgLiteSearch(query).catch(() => empty('ddglite', ddgLiteUrl(query))),
   ])
-  const diagnostics = [google.diag, bing.diag, wiki.diag, ddg.diag]
+  const diagnostics = [
+    google.diag,
+    bing.diag,
+    wiki.diag,
+    ddg.diag,
+    bingWeb.diag,
+    ddgLite.diag,
+  ]
   // 新闻：Google + Bing 合并、按 URL 去重、按 pubDate 倒序取最新 5 条。
   const seenNews = new Set<string>()
   const news = [...google.results, ...bing.results]
@@ -871,7 +1043,14 @@ async function runSearchSources(query: string): Promise<{
     .slice(0, NEWS_COUNT)
   const seen = new Set<string>()
   const results: SearchResult[] = []
-  for (const r of [...news, ...wiki.results, ...ddg.results]) {
+  // 顺序：新闻、百科、网页（DDG 即时答案、Bing 网页、DDG lite）。
+  for (const r of [
+    ...news,
+    ...wiki.results,
+    ...ddg.results,
+    ...bingWeb.results,
+    ...ddgLite.results,
+  ]) {
     if (seen.has(r.url)) continue
     seen.add(r.url)
     results.push(r)
@@ -937,7 +1116,7 @@ function buildSearchContext(
     const group = results.filter((r) => r.kind === kind)
     if (group.length === 0) continue
     const lines = group.map((r, i) => {
-      const head = `${i + 1}. ${r.title}`
+      const head = `${i + 1}. ${r.title}${r.source ? `（来源：${r.source}）` : ''}`
       const meta = r.age ? `${r.url}（${r.age}）` : r.url
       const desc = r.description ? `\n${r.description}` : ''
       return `${head}\n${meta}${desc}`
@@ -1056,7 +1235,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '没有这个模型' }, 400)
   }
 
-  // 联网检索：开关开着才做；免费免 Key，三路（新闻/百科/DDG）并行检索。
+  // 联网检索：开关开着才做；免费免 Key，六路（新闻/百科/DDG/爬虫）并行检索。
   const wantSearch = req.search === true
 
   const messages = req.messages
@@ -1080,7 +1259,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ error: 'bad_request', message: '缺少对话内容' }, 400)
   }
 
-  // 开了联网：先检索最新一条用户消息；三路都空时按检索失败降级，不让对话失败。
+  // 开了联网：先检索最新一条用户消息；六路都空时按检索失败降级，不让对话失败。
   let upstreamMessages: { role: string; content: string | ApiContentPart[] }[] =
     clean
   let searchFailed = false
