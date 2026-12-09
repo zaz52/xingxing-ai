@@ -1054,11 +1054,12 @@ export default function App() {
             </div>
           )}
           <GlassCard live className="p-2">
-            <div className="flex items-end gap-2 max-sm:gap-1">
+            {/* 工具栏：联网、附件、拍照、播报，小号幽灵按钮，左对齐 */}
+            <div className="mb-2 flex items-center gap-1.5 px-1 pt-1">
               <GlassButton
-                size="md"
+                size="sm"
                 material={searchOn ? 'tinted' : 'clear'}
-                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${searchOn ? 'bg-[#7c3aed] text-white' : ''}`}
+                className={`shrink-0 !px-0 w-8 ${searchOn ? 'bg-[#7c3aed] text-white' : ''}`}
                 icon={<HugeiconsIcon icon={Globe02Icon} />}
                 aria-label="联网搜索"
                 aria-pressed={searchOn}
@@ -1069,18 +1070,19 @@ export default function App() {
                 <span className="sr-only">联网搜索</span>
               </GlassButton>
               <GlassButton
-                size="md"
-                className="shrink-0 !px-0 w-10 max-sm:w-9"
+                size="sm"
+                className="shrink-0 !px-0 w-8"
                 icon={<HugeiconsIcon icon={PlusSignIcon} />}
                 aria-label="添加附件"
+                title="添加附件"
                 disabled={sending}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <span className="sr-only">添加附件</span>
               </GlassButton>
               <GlassButton
-                size="md"
-                className="shrink-0 !px-0 w-10 max-sm:w-9"
+                size="sm"
+                className="shrink-0 !px-0 w-8"
                 icon={<HugeiconsIcon icon={Camera01Icon} />}
                 aria-label="拍照上传"
                 title="拍照上传"
@@ -1090,22 +1092,9 @@ export default function App() {
                 <span className="sr-only">拍照上传</span>
               </GlassButton>
               <GlassButton
-                size="md"
-                material={listening ? 'tinted' : 'clear'}
-                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${listening ? 'bg-[#dc2626] text-white animate-pulse' : ''}`}
-                icon={<HugeiconsIcon icon={Mic01Icon} />}
-                aria-label="语音输入"
-                aria-pressed={listening}
-                title={listening ? '正在聆听，点一下停止' : '语音输入'}
-                disabled={sending}
-                onClick={toggleListening}
-              >
-                <span className="sr-only">语音输入</span>
-              </GlassButton>
-              <GlassButton
-                size="md"
+                size="sm"
                 material={speaking || voiceOn ? 'tinted' : 'clear'}
-                className={`shrink-0 !px-0 w-10 max-sm:w-9 ${speaking ? 'bg-[#dc2626] text-white' : voiceOn ? 'bg-[#7c3aed] text-white' : ''}`}
+                className={`shrink-0 !px-0 w-8 ${speaking ? 'bg-[#dc2626] text-white' : voiceOn ? 'bg-[#7c3aed] text-white' : ''}`}
                 icon={
                   <HugeiconsIcon
                     icon={
@@ -1130,6 +1119,9 @@ export default function App() {
               >
                 <span className="sr-only">语音播报</span>
               </GlassButton>
+            </div>
+            {/* 主输入行：输入框 + 麦克风 + 发送，留足间距 */}
+            <div className="flex items-end gap-3 px-1 pb-1">
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -1145,27 +1137,43 @@ export default function App() {
                 rows={2}
                 className="nice-scroll min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-[15px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-white"
               />
+              <GlassButton
+                size="lg"
+                material={listening ? 'tinted' : 'clear'}
+                className={`shrink-0 !px-0 w-12 ${listening ? 'bg-[#dc2626] text-white animate-pulse' : ''}`}
+                icon={<HugeiconsIcon icon={Mic01Icon} />}
+                aria-label="语音输入"
+                aria-pressed={listening}
+                title={listening ? '正在聆听，点一下停止' : '语音输入'}
+                disabled={sending}
+                onClick={toggleListening}
+              >
+                <span className="sr-only">语音输入</span>
+              </GlassButton>
               {sending ? (
                 <GlassButton
-                  size="md"
+                  size="lg"
                   material="tinted"
-                  className="shrink-0 bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
+                  className="shrink-0 !px-0 w-12 bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
                   icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                  aria-label="停止"
+                  title="停止"
                   onClick={stopGenerating}
                 >
-                  <span className="max-sm:hidden">停止</span>
+                  <span className="sr-only">停止</span>
                 </GlassButton>
               ) : (
                 <GlassButton
-                  size="md"
+                  size="lg"
                   material="tinted"
-                  className="shrink-0 bg-violet-600 text-white"
+                  className="shrink-0 !px-0 w-12 bg-violet-600 text-white"
                   icon={<HugeiconsIcon icon={ArrowUp02Icon} />}
                   aria-label="发送"
+                  title="发送"
                   disabled={!input.trim() && attachments.length === 0}
                   onClick={() => void send(input)}
                 >
-                  <span className="max-sm:hidden">发送</span>
+                  <span className="sr-only">发送</span>
                 </GlassButton>
               )}
             </div>
