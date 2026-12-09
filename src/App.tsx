@@ -1385,7 +1385,13 @@ export default function App() {
                   }
             }
           >
-            <GlassCard live className="max-h-[70vh] overflow-y-auto p-2">
+            <GlassCard live className="flex max-h-[70vh] flex-col p-2">
+              {/* 面板内容放内层滚动：GlassCard 自己不能滚——它的 WebGL 玻璃
+                  canvas 钉在滚动内容顶部、高度只等于可见高，列表往下滚时
+                  canvas 跟着滚走，玻璃画上第一帧后 host 的 CSS 白底又被
+                  [data-glass-ready] 拿掉，面板底部就全透明露底。外层卡片
+                  不滚、只内层滚，玻璃永远盖满整张卡片。 */}
+              <div className="nice-scroll min-h-0 overflow-y-auto">
               {/* 当前模型行：带 ⚡ 图标、思考等级和 > 箭头，点一下展开/收起
                   下面的模型列表（见图一/图二）。 */}
               <button
@@ -1496,6 +1502,7 @@ export default function App() {
                   })}
                 </div>
               )}
+              </div>
             </GlassCard>
           </div>
         </div>
