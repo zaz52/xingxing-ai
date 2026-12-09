@@ -70,6 +70,7 @@ import type {
   ChatSession,
   EffortLevel,
   QuotaInfo,
+  ServerModelInfo,
   ServerStatus,
 } from '@/lib/chat'
 
@@ -87,6 +88,15 @@ const EFFORT_LABELS: Record<EffortLevel, string> = {
 }
 
 type Selection = string // 服务端模型的 id；'' 表示还没选过
+
+// 默认模型：没有存过选择时优先用 codex 6.2 sol；列表里没有它时
+// 才回落到第一个模型。
+const DEFAULT_MODEL_ID = 'magpie:codex/gpt-6.2-sol'
+function preferredDefaultModel(models: ServerModelInfo[]): string {
+  return models.some((m) => m.id === DEFAULT_MODEL_ID)
+    ? DEFAULT_MODEL_ID
+    : models[0].id
+}
 
 function loadSessions(): ChatSession[] {
   try {
@@ -418,17 +428,6 @@ export default function App() {
   // 没配模型时不提供演示回复，直接提示未接入。
   const serverModels = serverStatus?.models ?? []
   const serverReady = serverStatus?.configured === true && serverModels.length > 0
-  const effectiveSelection: Selection | null =
-    serverReady
-      ? (serverModels.some((m) => m.id === selection)
-        ? selection
-        : serverModels[0].id)
-      : null
-  const selectedLabel =
-    effectiveSelection
-      ? (serverModels.find((m) => m.id === effectiveSelection)?.label ?? '')
-      : ''
-
   // 当前对话真正要记的模型：优先用用户存过的选择——即使它暂时不在
   // 服务端列表里（拉取回落时），也要原样记下来，列表拉全后自动恢复；
   // 没存过（空串/旧版 demo 残留）时才用 pill 上临时显示的那个。
@@ -436,6 +435,21 @@ export default function App() {
   // 当成用户的选择永久存下来，否则存过的选择就被顶掉了。
   const storedSelection: Selection | undefined =
     selection && selection !== 'demo' ? selection : undefined
+
+  // 没存过选择时默认优先 codex 6.2 sol；存过的选择暂时不在列表里
+  // 时仍按原逻辑临时走第一个模型，列表拉全后自动恢复。
+  const effectiveSelection: Selection | null =
+    serverReady
+      ? (serverModels.some((m) => m.id === selection)
+        ? selection
+        : storedSelection
+          ? serverModels[0].id
+          : preferredDefaultModel(serverModels))
+      : null
+  const selectedLabel =
+    effectiveSelection
+      ? (serverModels.find((m) => m.id === effectiveSelection)?.label ?? '')
+      : ''
 
   // 模型 id 里 "/" 前面那段就是额度归属的 provider（如 copilot/auto → copilot）。
   const quotas = serverStatus?.quotas ?? []
@@ -477,22 +491,27 @@ export default function App() {
       if (!alive) return
       setServerStatus(status)
       if (status.configured && status.models.length > 0) {
-        // 站长已接入模型：默认用第一个模型。
-        // 只在没存过、存的是空串或演示（旧版残留）时才切到第一个；
+        // 站长已接入模型：没存过选择时默认优先 codex 6.2 sol。
+        // 只在没存过、存的是空串或演示（旧版残留）时才切到默认；
         // 当前对话自己已存了 modelId 时不动它（上面的同步 effect 会把
         // selection 换成那个对话的模型），否则刚打开就把对话的模型
-        // 顶回第一个去了。
+        // 顶回默认去了。
         // 存的是正常模型 id 但当前列表里没有时保留它不动——服务端
         // 拉取上游 /models 超时/失败会回落到只有配置项的那一条，
         // 此时若把存过的选择清掉，列表恢复后选择也回不来了。
         // effectiveSelection 会在这种情况下临时用第一个模型显示和
         // 发送，等下次列表拉全了，存的选择自动恢复生效。
+        // 列表里没有 codex 6.2 sol 时先不存——可能只是回落的临时
+        // 列表，让 effectiveSelection 临时走第一个模型；绝不能把
+        // 回落的临时第一个模型当成选择永久存下来，否则列表拉全后
+        // sol 出现了也回不到默认。
         const stored = localStorage.getItem(LS_MODE)
         if (
           (stored === null || stored === '' || stored === 'demo') &&
-          !active?.modelId
+          !active?.modelId &&
+          status.models.some((m) => m.id === DEFAULT_MODEL_ID)
         ) {
-          setSelection(status.models[0].id)
+          setSelection(DEFAULT_MODEL_ID)
         }
       }
     })
