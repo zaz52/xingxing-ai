@@ -857,7 +857,8 @@ export default function App() {
             <div className="flex items-end gap-2">
               <GlassButton
                 size="md"
-                className={`shrink-0 !px-0 w-10 ${searchOn ? 'bg-violet-600 text-white' : ''}`}
+                material={searchOn ? 'tinted' : 'clear'}
+                className={`shrink-0 !px-0 w-10 ${searchOn ? 'bg-[#7c3aed] text-white' : ''}`}
                 icon={<HugeiconsIcon icon={Globe02Icon} />}
                 aria-label="联网搜索"
                 aria-pressed={searchOn}
