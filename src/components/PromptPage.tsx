@@ -6,6 +6,7 @@ import {
   Copy01Icon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
+import { loadTextPrompts, reloadTextPrompts } from '../lib/text-prompts-loader'
 import type { TextPrompt, TextPromptGroup } from '../data/text-prompts'
 
 /** 三组提示词的来源名：只放这里，不从数据文件静态 import，
@@ -36,23 +37,39 @@ export function PromptPage({
 }: {
   onSendToChat: (text: string) => void
 }) {
-  // 提示词库 3MB：不随主包一起加载，点进提示词页时才动态 import，
-  // 主包 stays 1.63MB 不变。
+  // 提示词库 3MB：不随主包一起加载，点进提示词页时才 fetch JSON，
+  // 主包 stays 1.63MB 不变。主页空闲时还会预热（见 App.tsx），
+  // 点进来时数据可能已经下好了。第一次失败自动重试一次（部署刚铺开、
+  // 文件还没到边缘节点时常见），还不行才显示可点的重试按钮；
+  // 手动重试走 reloadTextPrompts，强制绕过 HTTP 缓存重新拉取。
   const [prompts, setPrompts] = useState<TextPrompt[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [retryNonce, setRetryNonce] = useState(0)
   useEffect(() => {
     let alive = true
-    void import('../data/text-prompts')
-      .then((m) => {
-        if (alive) setPrompts(m.TEXT_PROMPTS)
+    let timer: number | undefined
+    setLoadFailed(false)
+    const first = retryNonce > 0 ? reloadTextPrompts() : loadTextPrompts()
+    first
+      .then((list) => {
+        if (alive) setPrompts(list)
       })
       .catch(() => {
-        if (alive) setLoadFailed(true)
+        timer = window.setTimeout(() => {
+          loadTextPrompts()
+            .then((list) => {
+              if (alive) setPrompts(list)
+            })
+            .catch(() => {
+              if (alive) setLoadFailed(true)
+            })
+        }, 1500)
       })
     return () => {
       alive = false
+      if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [])
+  }, [retryNonce])
 
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState<'all' | TextPromptGroup>('all')
@@ -210,9 +227,19 @@ export function PromptPage({
         </div>
 
         {loadFailed ? (
-          <p className="text-sm text-red-600 dark:text-red-400">
-            提示词库加载失败，请刷新页面再试。
-          </p>
+          <div className="flex flex-col items-start gap-2">
+            <p className="text-sm text-red-600 dark:text-red-400">
+              提示词库加载失败，可能是网络不太好。
+            </p>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              data-testid="prompt-retry"
+              className="cursor-pointer rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
+            >
+              点这里重试
+            </button>
+          </div>
         ) : !prompts ? (
           <p className="text-sm text-neutral-500 dark:text-neutral-400">正在加载提示词库…</p>
         ) : list.length === 0 ? (
@@ -220,7 +247,12 @@ export function PromptPage({
         ) : (
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="text-prompt-list">
             {list.map((p) => (
-              <li key={p.id}>
+              <li
+                key={p.id}
+                // 407 条卡片一次全渲染，首屏要算 800 多个节点（桌面手机各挂载一份）；
+                // 屏外的先不渲染，滚到再算，点开更快。DOM 还在，搜索计数不受影响。
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+              >
                 <button
                   type="button"
                   onClick={() => openDetail(p)}

@@ -62,6 +62,7 @@ import {
   startListening,
   stopSpeakingNow,
 } from '@/lib/voice'
+import { prefetchTextPrompts } from '@/lib/text-prompts-loader'
 import type { Attachment } from '@/lib/attachments'
 import type {
   ChatMessage,
@@ -222,6 +223,39 @@ export default function App() {
   useEffect(() => {
     inputRef.current = input
   }, [input])
+  // 聊天输入框自适应高度：字一多自动长高，到 200px 封顶后框内滚动；
+  // 内容清空/发送后缩回两行。桌面和手机各挂载一份对话区（chatArea
+  // 用了两次），两个 textarea 都要量；藏起来的那份量不到，跳过，
+  // 窗口尺寸变化时 resize 事件再量。
+  const INPUT_MAX_HEIGHT = 200
+  const inputElsRef = useRef<Set<HTMLTextAreaElement>>(new Set())
+  const resizeChatInput = useCallback(() => {
+    for (const el of [...inputElsRef.current]) {
+      if (!el.isConnected) {
+        inputElsRef.current.delete(el)
+        continue
+      }
+      if (!el.offsetParent) continue
+      el.style.height = 'auto'
+      const capped = Math.min(el.scrollHeight, INPUT_MAX_HEIGHT)
+      el.style.height = `${capped}px`
+      el.style.overflowY = el.scrollHeight > INPUT_MAX_HEIGHT ? 'auto' : 'hidden'
+    }
+  }, [])
+  const registerChatInputEl = useCallback((el: HTMLTextAreaElement | null) => {
+    if (el) inputElsRef.current.add(el)
+  }, [])
+  useLayoutEffect(() => {
+    resizeChatInput()
+  }, [input, resizeChatInput])
+  useEffect(() => {
+    window.addEventListener('resize', resizeChatInput)
+    return () => window.removeEventListener('resize', resizeChatInput)
+  }, [resizeChatInput])
+  // 提示词库 3MB：主页加载完、浏览器空闲时先预热，点进提示词页就不用现等。
+  useEffect(() => {
+    prefetchTextPrompts()
+  }, [])
   useEffect(() => {
     voiceOnRef.current = voiceOn
   }, [voiceOn])
@@ -1260,6 +1294,7 @@ export default function App() {
             {/* 主输入行：输入框 + 麦克风 + 发送，留足间距 */}
             <div className="flex items-end gap-3 px-1 pb-1">
               <textarea
+                ref={registerChatInputEl}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={onPaste}
