@@ -229,6 +229,8 @@ export default function App() {
   // 窗口尺寸变化时 resize 事件再量。
   const INPUT_MAX_HEIGHT = 200
   const inputElsRef = useRef<Set<HTMLTextAreaElement>>(new Set())
+  // 根容器 ref：键盘弹开时 visualViewport 回退逻辑往上面写 --kb-offset。
+  const rootRef = useRef<HTMLDivElement>(null)
   const resizeChatInput = useCallback(() => {
     for (const el of [...inputElsRef.current]) {
       if (!el.isConnected) {
@@ -252,6 +254,35 @@ export default function App() {
     window.addEventListener('resize', resizeChatInput)
     return () => window.removeEventListener('resize', resizeChatInput)
   }, [resizeChatInput])
+  // 手机键盘弹开时输入框不能被盖住。根因：根容器是 100dvh + overflow-hidden，
+  // 输入卡片钉在 flex 列底部；Android Chrome 默认键盘是浮层，布局视口不缩，
+  // 键盘直接盖住整个输入卡片，根容器又不可滚，浏览器也没法把输入框滚进可视区。
+  // 两层防护（不会重复扣）：
+  // ① index.html 的 viewport 加 interactive-widget=resizes-content，Chrome
+  //    键盘弹开时直接缩小布局视口，100dvh 跟着缩；
+  // ② 这里监听 visualViewport：键盘占掉的高度从根容器高度里扣掉，覆盖 iOS
+  //    和不支持 interactive-widget 的浏览器。① 生效时 innerHeight 本身已缩，
+  //    visualViewport 高度与之相等，算出的偏移是 0，不会扣两次。
+  // 桌面没有虚拟键盘，visualViewport 高度等于 innerHeight，偏移恒为 0，
+  // 桌面行为不变；键盘收起后偏移回到 0，布局恢复。
+  useEffect(() => {
+    const vv = window.visualViewport
+    const root = rootRef.current
+    if (!vv || !root) return
+    const update = () => {
+      const offset = Math.max(0, window.innerHeight - vv.height)
+      root.style.setProperty('--kb-offset', `${offset}px`)
+    }
+    update()
+    vv.addEventListener('resize', update)
+    vv.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
+    return () => {
+      vv.removeEventListener('resize', update)
+      vv.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [])
   // 提示词库 3MB：主页加载完、浏览器空闲时先预热，点进提示词页就不用现等。
   useEffect(() => {
     prefetchTextPrompts()
@@ -1060,6 +1091,14 @@ export default function App() {
     </div>
   )
 
+  // 手机（触屏设备）回车换行不发送：手机键盘没有 Shift，Enter 发送就打不出
+  // 换行，发送只走紫色发送箭头按钮。桌面保持 Enter 发送、Shift+Enter 换行。
+  // pointer: coarse 只认主指针是触屏的设备，带触屏的笔记本（主指针是鼠标）
+  // 不受影响。每次渲染都现算，换设备/接鼠标后下次渲染自动跟上。
+  const isCoarsePointer =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(pointer: coarse)').matches
+
   const chatArea = (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
@@ -1298,13 +1337,34 @@ export default function App() {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={onPaste}
+                onFocus={(e) => {
+                  // iOS 兜底：键盘弹开后如果输入框仍在可视区外，把它滚进来。
+                  // 桌面没有虚拟键盘时 visualViewport 高度等于 innerHeight，
+                  // 条件不成立，不做任何事。
+                  const el = e.currentTarget
+                  window.setTimeout(() => {
+                    const vv = window.visualViewport
+                    if (vv && vv.height < window.innerHeight - 10) {
+                      el.scrollIntoView({ block: 'nearest' })
+                    }
+                  }, 300)
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key !== 'Enter') return
+                  // 手机：回车只换行，不拦截默认行为（浏览器在 textarea 里
+                  // 插入换行），不发送；发送只走紫色箭头按钮。
+                  if (isCoarsePointer) return
+                  // 桌面：Enter 发送，Shift+Enter 换行（默认行为）。
+                  if (!e.shiftKey) {
                     e.preventDefault()
                     void send(input)
                   }
                 }}
-                placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                placeholder={
+                  isCoarsePointer
+                    ? '输入消息，回车换行，点右侧箭头发送'
+                    : '输入消息，Enter 发送，Shift+Enter 换行'
+                }
                 aria-label="输入消息"
                 rows={2}
                 className="nice-scroll min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-[15px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-white"
@@ -1368,7 +1428,11 @@ export default function App() {
   )
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden text-neutral-900 dark:text-white">
+    <div
+      ref={rootRef}
+      style={{ height: 'calc(100dvh - var(--kb-offset, 0px))' }}
+      className="relative w-full overflow-hidden text-neutral-900 dark:text-white"
+    >
       <div className="backdrop-scene" aria-hidden>
         <div className="blob left-[8%] top-[6%] size-72 bg-violet-400/50 dark:bg-violet-600/40" />
         <div className="blob blob-b right-[10%] top-[12%] size-80 bg-pink-300/50 dark:bg-pink-600/30" />
