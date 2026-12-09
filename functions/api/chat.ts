@@ -39,7 +39,7 @@
  *   search=true 时：先用最新一条用户消息并行调四路免费免 Key
  *   接口检索（Google 新闻 RSS、维基百科摘要、DuckDuckGo 即时答案，
  *   再加 Bing 新闻 RSS 作新闻兜底：新闻共取最多 5 条，Google 优先、
- *   不足时 Bing 补齐），各 5 秒超时，单路失败不影响其他路；把标题 /
+ *   不足时 Bing 补齐），Google 8 秒、其余各 5 秒超时，单路失败不影响其他路；把标题 /
  *   链接 / 摘要拼成上下文，以 system 消息插进发给上游的对话里，并要求
  *   模型优先用检索内容、过时信息以检索结果为准；来源列表
  *   （title + url）在流结束前以 `data: {"sources":[...]}` 事件发给
@@ -393,6 +393,8 @@ type SearchResult = {
 }
 
 const SEARCH_TIMEOUT_MS = 5000
+/** Google 新闻 RSS 从 Cloudflare 边缘常 5 秒无响应，单独放宽到 8 秒。 */
+const GOOGLE_NEWS_TIMEOUT_MS = 8000
 
 /** 某一路免费检索接口的诊断结果：状态码 / 失败原因 / 拿到条数。 */
 type SourceDiag = {
@@ -406,6 +408,10 @@ type SourceDiag = {
   count: number
   /** 首条结果标题，仅用于区分“被挡”和“查无结果”；没有结果时不填。 */
   sample?: string
+  /** 响应正文前 300 个字符（失败/超时/无正文时为空串），
+   *  用来亲眼看 Bing 这类“200 但 0 条”到底回了什么；不含任何密钥
+   *  （四路本来就免 Key）。 */
+  rawSample: string
 }
 
 type FetchTextOutcome = {
@@ -419,8 +425,15 @@ function truncateError(msg: string): string {
   return msg.length > 120 ? `${msg.slice(0, 120)}…` : msg
 }
 
-/** 带 5 秒超时的免 Key GET，返回状态码 / 错误信息 / 正文（供诊断用）。 */
-async function fetchTextDetailed(url: string): Promise<FetchTextOutcome> {
+/** 带超时的免 Key GET，返回状态码 / 错误信息 / 正文（供诊断用）。
+ *  timeoutMs 默认 SEARCH_TIMEOUT_MS（5 秒）；Google 新闻 RSS 单独
+ *  传 8 秒。headers 可选：维基百科用它带浏览器级 UA + Accept，
+ *  不带 UA 的数据中心请求常被维基回 403。 */
+async function fetchTextDetailed(
+  url: string,
+  opts?: { timeoutMs?: number; headers?: Record<string, string> },
+): Promise<FetchTextOutcome> {
+  const timeoutMs = opts?.timeoutMs ?? SEARCH_TIMEOUT_MS
   const controller = new AbortController()
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   // 超时回调里先 abort 再拒绝：fetch 被 abort 后会以 AbortError 拒绝，
@@ -432,11 +445,11 @@ async function fetchTextDetailed(url: string): Promise<FetchTextOutcome> {
       timedOut = true
       controller.abort()
       reject(new Error('timeout'))
-    }, SEARCH_TIMEOUT_MS)
+    }, timeoutMs)
   })
   try {
     const res = await Promise.race([
-      fetch(url, { signal: controller.signal }),
+      fetch(url, { signal: controller.signal, headers: opts?.headers }),
       timeout,
     ])
     if (!res.ok) {
@@ -485,7 +498,9 @@ const BING_NEWS_URL = 'https://www.bing.com/news/search'
 const NEWS_COUNT = 5
 
 function googleNewsUrl(query: string): string {
-  return `${GOOGLE_NEWS_URL}?q=${encodeURIComponent(query)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans`
+  // 更轻的请求：只留 q/hl/gl，去掉 ceid（2026-12-09 诊断：带 ceid 的
+  // 请求从 Cloudflare 边缘 5 秒无响应，改轻量参数 + 8 秒超时再测）。
+  return `${GOOGLE_NEWS_URL}?q=${encodeURIComponent(query)}&hl=zh-CN&gl=CN`
 }
 
 function bingNewsUrl(query: string): string {
@@ -513,15 +528,23 @@ function parseNewsRss(xml: string, limit: number): SearchResult[] {
 
 type SourceRun = { results: SearchResult[]; diag: SourceDiag }
 
-/** Google 新闻 RSS：取最多 5 条（title、link、pubDate）。 */
+/** 响应正文前 300 个字符；失败/超时/无正文时为空串。 */
+function rawSampleOf(text: string | null): string {
+  return text ? text.slice(0, 300) : ''
+}
+
+/** Google 新闻 RSS：取最多 5 条（title、link、pubDate），8 秒超时。 */
 async function googleNewsSearch(query: string): Promise<SourceRun> {
   const url = googleNewsUrl(query)
-  const out = await fetchTextDetailed(url)
+  const out = await fetchTextDetailed(url, {
+    timeoutMs: GOOGLE_NEWS_TIMEOUT_MS,
+  })
   const base = {
     source: 'google' as const,
     url,
     status: out.status,
     error: out.error,
+    rawSample: rawSampleOf(out.text),
   }
   if (!out.text) return { results: [], diag: { ...base, count: 0 } }
   const results = parseNewsRss(out.text, NEWS_COUNT)
@@ -540,6 +563,7 @@ async function bingNewsSearch(query: string): Promise<SourceRun> {
     url,
     status: out.status,
     error: out.error,
+    rawSample: rawSampleOf(out.text),
   }
   if (!out.text) return { results: [], diag: { ...base, count: 0 } }
   const results = parseNewsRss(out.text, NEWS_COUNT)
@@ -551,6 +575,14 @@ async function bingNewsSearch(query: string): Promise<SourceRun> {
 
 const WIKI_EXTRACT_MAX = 800
 
+/** 维基百科请求头：浏览器级 UA + Accept: application/json。
+ *  2026-12-09 诊断：不带 UA 的请求从 Cloudflare 边缘被维基回 403。 */
+const WIKI_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  Accept: 'application/json',
+}
+
 /** 维基百科摘要：查不到（404）或没摘要都返回空，不拖垮整路检索。 */
 async function wikipediaSearch(query: string): Promise<SourceRun> {
   const url = `https://zh.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(query)}`
@@ -560,22 +592,31 @@ async function wikipediaSearch(query: string): Promise<SourceRun> {
     status: null as number | null,
     error: null as string | null,
   }
-  const out = await fetchTextDetailed(url)
+  const out = await fetchTextDetailed(url, { headers: WIKI_HEADERS })
   base.status = out.status
   base.error = out.error
-  if (!out.text) return { results: [], diag: { ...base, count: 0 } }
+  if (!out.text) {
+    return { results: [], diag: { ...base, count: 0, rawSample: '' } }
+  }
+  const rawSample = rawSampleOf(out.text)
   let data: unknown
   try {
     data = JSON.parse(out.text)
   } catch {
-    return { results: [], diag: { ...base, count: 0, error: 'invalid json' } }
+    return {
+      results: [],
+      diag: { ...base, count: 0, error: 'invalid json', rawSample },
+    }
   }
   if (typeof data !== 'object' || data === null) {
-    return { results: [], diag: { ...base, count: 0, error: 'invalid json' } }
+    return {
+      results: [],
+      diag: { ...base, count: 0, error: 'invalid json', rawSample },
+    }
   }
   const page = data as Record<string, unknown>
   const extract = typeof page.extract === 'string' ? page.extract.trim() : ''
-  if (!extract) return { results: [], diag: { ...base, count: 0 } }
+  if (!extract) return { results: [], diag: { ...base, count: 0, rawSample } }
   const title = asSafeString(page.title) ?? query
   const urls = page.content_urls
   const desktop =
@@ -600,7 +641,7 @@ async function wikipediaSearch(query: string): Promise<SourceRun> {
   ]
   return {
     results,
-    diag: { ...base, count: 1, sample: title },
+    diag: { ...base, count: 1, sample: title, rawSample },
   }
 }
 
@@ -618,15 +659,24 @@ async function duckDuckGoSearch(query: string): Promise<SourceRun> {
   const out = await fetchTextDetailed(url)
   base.status = out.status
   base.error = out.error
-  if (!out.text) return { results: [], diag: { ...base, count: 0 } }
+  if (!out.text) {
+    return { results: [], diag: { ...base, count: 0, rawSample: '' } }
+  }
+  const rawSample = rawSampleOf(out.text)
   let data: unknown
   try {
     data = JSON.parse(out.text)
   } catch {
-    return { results: [], diag: { ...base, count: 0, error: 'invalid json' } }
+    return {
+      results: [],
+      diag: { ...base, count: 0, error: 'invalid json', rawSample },
+    }
   }
   if (typeof data !== 'object' || data === null) {
-    return { results: [], diag: { ...base, count: 0, error: 'invalid json' } }
+    return {
+      results: [],
+      diag: { ...base, count: 0, error: 'invalid json', rawSample },
+    }
   }
   const d = data as Record<string, unknown>
   const results: SearchResult[] = []
@@ -668,17 +718,23 @@ async function duckDuckGoSearch(query: string): Promise<SourceRun> {
   }
   return {
     results,
-    diag: { ...base, count: results.length, sample: results[0]?.title },
+    diag: {
+      ...base,
+      count: results.length,
+      sample: results[0]?.title,
+      rawSample,
+    },
   }
 }
 
 /**
  * 免费免 Key 联网检索：Google 新闻 RSS、维基百科摘要、DuckDuckGo
- * 即时答案、Bing 新闻 RSS 四路并行调，各 5 秒超时；单路失败不影响
- * 其他路。新闻共取最多 5 条：Google 优先、不足时 Bing 补齐；
- * 结果按 URL 去重，顺序是新闻、百科、网页。
+ * 即时答案、Bing 新闻 RSS 四路并行调，Google 8 秒、其余各 5 秒超时；
+ * 单路失败不影响其他路。新闻共取最多 5 条：Google 优先、不足时
+ * Bing 补齐；结果按 URL 去重，顺序是新闻、百科、网页。
  * 四路都空时 failed=true，由调用方按“检索失败”降级处理。
- * diagnostics 是每路的状态码 / 错误信息 / 条数，供诊断端点直接用。
+ * diagnostics 是每路的状态码 / 错误信息 / 条数 / 响应原文前 300 字，
+ * 供诊断端点直接用。
  */
 async function runSearchSources(query: string): Promise<{
   results: SearchResult[]
@@ -686,7 +742,14 @@ async function runSearchSources(query: string): Promise<{
 }> {
   const empty = (source: SourceDiag['source'], url: string): SourceRun => ({
     results: [],
-    diag: { source, url, status: null, error: 'internal error', count: 0 },
+    diag: {
+      source,
+      url,
+      status: null,
+      error: 'internal error',
+      count: 0,
+      rawSample: '',
+    },
   })
   const [google, bing, wiki, ddg] = await Promise.all([
     googleNewsSearch(query).catch(() => empty('google', googleNewsUrl(query))),
@@ -737,7 +800,8 @@ async function freeSearch(query: string): Promise<{
 
 /**
  * 诊断用：并行调四路免费检索接口，返回每路的状态码 / 错误信息 /
- * 条数和首条标题。不返回任何密钥（四个接口本来就免 Key）。
+ * 条数和首条标题，外加响应正文前 300 个字符（rawSample，失败/超时
+ * 时为空）。不返回任何密钥（四个接口本来就免 Key）。
  * 只供临时诊断端点 /api/debug-search 用，诊断完即删除。
  */
 export async function diagnoseSearch(query: string): Promise<{
