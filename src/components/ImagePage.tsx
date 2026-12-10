@@ -2,7 +2,8 @@
  * 做图页：侧边栏「做图」入口打开的页面。
  * 两类能力：
  * ① 画图：输描述（或点模板填提示词），调本站 /api/image 经喜鹊
- *    网关走 agnes-image-2.5-flash 出真图，可选 11 种尺寸，
+ *    网关走 agnes-image-2.5-flash 出真图；尺寸（1:1/9:16/16:9）与
+ *    清晰度（标准/2K/4K）分两个选单，组合映射到提供方 11 种 size 写法。
  *    可下载、可再画一张。
  * ② 做卡片：输文字、选卡片模板，在浏览器里把卡片渲染出来，
  *    导出 PNG。卡片模板按用途分：小红书图文 / 公众号封面 / 文字卡片。
@@ -48,58 +49,19 @@ import {
   type CardValues,
 } from '../data/card-templates'
 import { downloadCardPng, downloadDataUrl } from '../lib/card-export'
-import { generateServerImage, uid } from '../lib/chat'
+import { uid } from '../lib/chat'
+import {
+  ASPECTS,
+  MAX_IMAGE_HISTORY,
+  QUALITIES,
+  type Aspect,
+  type HistoryItem,
+  type ImageGenTask,
+  type Quality,
+} from '../lib/image-gen'
 import { CardRender } from './CardRender'
 import { GlassButton } from './liquid-glass/glass-button'
 import { GlassCard } from './liquid-glass/glass-card'
-
-type HistoryItem =
-  | { id: string; kind: 'generated'; prompt: string; dataUrl: string; createdAt: number }
-  | {
-      id: string
-      kind: 'card'
-      templateId: string
-      templateName: string
-      values: CardValues
-      themeId: string
-      size: CardSizeId | 'pair'
-      createdAt: number
-    }
-
-const HISTORY_KEY = 'xingxing-ai:image-history:v1'
-const MAX_HISTORY = 20
-
-function loadHistory(): HistoryItem[] {
-  try {
-    const raw = localStorage.getItem(HISTORY_KEY)
-    if (!raw) return []
-    const arr = JSON.parse(raw) as HistoryItem[]
-    return Array.isArray(arr) ? arr : []
-  } catch {
-    return []
-  }
-}
-
-/** 提供方 11 种尺寸写法（与服务端 IMAGE_SIZES 一致），默认 1*1。 */
-const IMAGE_SIZES = [
-  '1*1',
-  '9*16',
-  '16*9',
-  '2K',
-  '2048*2048',
-  '2048*1080',
-  '1920*1080',
-  '4K',
-  '4096*4096',
-  '3840*2160',
-  '2160*3840',
-]
-
-/** 生图模型 id 去掉提供方前缀再显示，如 ai01-teleapi/agnes-image-2.5-flash → agnes-image-2.5-flash。 */
-function shortImageModel(id: string): string {
-  const slash = id.indexOf('/')
-  return slash >= 0 ? id.slice(slash + 1) : id
-}
 
 function findTheme(id: string): CardTheme {
   return (
@@ -130,94 +92,163 @@ const STYLE_CHIPS: Array<{ label: string; suffix: string }> = [
 
 export function ImagePage({
   resetNonce,
+  genTask,
+  imageHistory,
+  onStartImageGeneration,
+  onCancelImageGeneration,
+  onPushImageHistory,
+  onRemoveImageHistory,
+  onShowHistoryGenerated,
 }: {
   // 侧边栏“做图”每点一次加一：不管当前在画图还是做卡片，
-  // 都回到画图页（view 已是 image 时组件不重挂载，mode 不会自己复位）。
+  // 都回到画图页（view 已经是 image 时再点不会重挂载，mode 不会自己复位）。
   resetNonce: number
+  // 生图任务与历史都由 App 持有：切视图会卸载本组件，任务放这里
+  // 才能在后台继续跑；出图后历史由 App 记，回来能看到结果。
+  genTask: ImageGenTask
+  imageHistory: HistoryItem[]
+  onStartImageGeneration: (prompt: string, aspect: Aspect, quality: Quality) => void
+  onCancelImageGeneration: () => void
+  onPushImageHistory: (item: HistoryItem) => void
+  onRemoveImageHistory: (id: string) => void
+  onShowHistoryGenerated: (item: Extract<HistoryItem, { kind: 'generated' }>) => void
 }) {
   const [mode, setMode] = useState<'draw' | 'card'>('draw')
   useEffect(() => {
     setMode('draw')
   }, [resetNonce])
-  const [history, setHistory] = useState<HistoryItem[]>(loadHistory)
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(history))
-    } catch {
-      // 存满了就丢最旧的一半再试一次
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 10)))
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }, [history])
-
-  function pushHistory(item: HistoryItem) {
-    setHistory((prev) => [item, ...prev].slice(0, MAX_HISTORY))
-  }
-
-  function removeHistory(id: string) {
-    setHistory((prev) => prev.filter((x) => x.id !== id))
-  }
 
   // ---------- 画图 ----------
   const [prompt, setPrompt] = useState('')
   const [drawCat, setDrawCat] = useState<string>('all')
   const [drawQuery, setDrawQuery] = useState('')
-  const [size, setSize] = useState<string>('1*1')
-  // 尺寸下拉菜单（Gemini 做法）：尺寸选单收进作图框里，提示词输入框下方、
-  // 生成按钮同一行一个紧凑下拉按钮，点开才展开 11 个尺寸；
-  // 不再是输入卡外面一整行尺寸按钮。
-  const [sizeMenuOpen, setSizeMenuOpen] = useState(false)
-  const [sizeMenuPos, setSizeMenuPos] = useState<{
+  const [aspect, setAspect] = useState<Aspect>('1:1')
+  const [quality, setQuality] = useState<Quality>('标准')
+  // 尺寸 / 清晰度两个下拉菜单（Gemini 做法）：选单收进作图框里，提示词
+  // 输入框下方、生成按钮同一行两个紧凑下拉按钮，点开才展开选项；
+  // 尺寸 3 个、清晰度 3 个，不再是 11 项混在一起的单一下拉。
+  // 同一时间只开一个菜单。
+  const [openMenu, setOpenMenu] = useState<'aspect' | 'quality' | null>(null)
+  const [menuPos, setMenuPos] = useState<{
     top?: number
     bottom?: number
     left: number
     width: number
     maxHeight?: number
   } | null>(null)
-  const [generating, setGenerating] = useState(false)
-  const [resultUrl, setResultUrl] = useState<string | null>(null)
-  const [genError, setGenError] = useState('')
-  const [genModel, setGenModel] = useState('')
-  const abortRef = useRef<AbortController | null>(null)
+  // “已取消”提示是本页的瞬时状态：点取消后显示；新生成开始、或切走
+  // 再回来（组件重挂载）就没了，回到干净的初始状态。
+  const [cancelNotice, setCancelNotice] = useState(false)
 
-  // 尺寸菜单：打开前先量触发器的位置（复用 App.tsx 模型 pill 的做法），
+  // 选单：打开前先量触发器的位置（复用 App.tsx 模型 pill 的做法），
   // 菜单贴着触发器弹：下方空间够就往下弹，不够往上弹；量好位置之前不显示。
   // 桌面和手机两套布局同时在 DOM 里，只量可见的那个触发器。
-  function visibleSizeTrigger() {
+  function menuTriggerTestId(which: 'aspect' | 'quality') {
+    return which === 'aspect' ? 'image-aspect-trigger' : 'image-quality-trigger'
+  }
+
+  function visibleMenuTrigger(which: 'aspect' | 'quality') {
     return Array.from(
-      document.querySelectorAll('button[data-testid="image-size-trigger"]'),
+      document.querySelectorAll(`button[data-testid="${menuTriggerTestId(which)}"]`),
     ).find((b) => {
       const r = (b as HTMLElement).getBoundingClientRect()
       return r.width > 0 && r.height > 0
     }) as HTMLElement | undefined
   }
 
-  function measureSizeMenu() {
-    const btn = visibleSizeTrigger()
+  function measureMenu(which: 'aspect' | 'quality', itemCount: number) {
+    const btn = visibleMenuTrigger(which)
     if (!btn) return null
     const rect = btn.getBoundingClientRect()
-    const width = Math.min(220, window.innerWidth - 16)
+    const width = Math.min(180, window.innerWidth - 16)
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
     const above = rect.top - 16
     const below = window.innerHeight - rect.bottom - 16
-    // 11 项每项约 40px，空间够就一次全展开，不够才限高内滚。
-    const want = IMAGE_SIZES.length * 40 + 16
+    // 每项约 40px，空间够就一次全展开，不够才限高内滚。
+    const want = itemCount * 40 + 16
     if (below >= want || below >= above) {
       return { top: rect.bottom + 8, left, width, maxHeight: Math.max(120, Math.min(want, below)) }
     }
     return { bottom: window.innerHeight - rect.top + 8, left, width, maxHeight: Math.max(120, Math.min(want, above)) }
   }
 
-  function toggleSizeMenu() {
-    if (!sizeMenuOpen) {
-      const pos = measureSizeMenu()
-      if (pos) setSizeMenuPos(pos)
+  function toggleMenu(which: 'aspect' | 'quality') {
+    if (openMenu !== which) {
+      const pos = measureMenu(which, 3)
+      if (pos) setMenuPos(pos)
     }
-    setSizeMenuOpen((v) => !v)
+    setOpenMenu((v) => (v === which ? null : which))
+  }
+
+  /** 尺寸 / 清晰度选单共用的菜单渲染：fixed 定位贴着触发器弹，点外面 / Esc 关。 */
+  function renderSelectMenu<T extends string>(
+    which: 'aspect' | 'quality',
+    testid: string,
+    label: string,
+    options: readonly T[],
+    selected: T,
+    onSelect: (v: T) => void,
+  ) {
+    if (openMenu !== which) return null
+    return (
+      <div className="fixed inset-0 z-50">
+        <button
+          type="button"
+          aria-label={`关闭${label}`}
+          className="absolute inset-0 cursor-pointer"
+          onClick={() => setOpenMenu(null)}
+        />
+        <div
+          role="menu"
+          aria-label={label}
+          data-testid={testid}
+          className={menuPos ? 'absolute' : 'invisible absolute'}
+          style={
+            menuPos
+              ? {
+                  ...(menuPos.top !== undefined
+                    ? { top: menuPos.top }
+                    : { bottom: menuPos.bottom }),
+                  left: menuPos.left,
+                  width: menuPos.width,
+                }
+              : { bottom: 120, left: 8, width: 180 }
+          }
+        >
+          {/* 玻璃卡片同模型面板的做法：外层卡片不滚、内层滚，
+              玻璃画布永远盖满整张卡，不会底部透底。 */}
+          <GlassCard
+            live
+            className="flex min-h-0 flex-col p-1.5"
+            style={menuPos?.maxHeight ? { maxHeight: menuPos.maxHeight } : undefined}
+          >
+            <div className="nice-scroll min-h-0 overflow-y-auto">
+              {options.map((opt) => {
+                const isSelected = opt === selected
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    onClick={() => {
+                      onSelect(opt)
+                      setOpenMenu(null)
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-sm outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                  >
+                    <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
+                      {isSelected ? <HugeiconsIcon icon={CheckIcon} size={16} /> : null}
+                    </span>
+                    <span className="flex-1 font-medium text-neutral-900 dark:text-white">{opt}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </GlassCard>
+        </div>
+      </div>
+    )
   }
 
   const drawTemplates = useMemo(() => {
@@ -268,35 +299,35 @@ export function ImagePage({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [detail])
 
-  // 尺寸菜单开着时：Esc 关。窗口变化或页面滚动时跟随触发器重算位置
+  // 选单开着时：Esc 关。窗口变化或页面滚动时跟随触发器重算位置
   // （菜单是 fixed 定位，不跟页面一起滚）；触发器滚出视口时关掉。
   useEffect(() => {
-    if (!sizeMenuOpen) return
+    if (!openMenu) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSizeMenuOpen(false)
+      if (e.key === 'Escape') setOpenMenu(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [sizeMenuOpen])
+  }, [openMenu])
 
   useLayoutEffect(() => {
-    if (!sizeMenuOpen) {
-      setSizeMenuPos(null)
+    if (!openMenu) {
+      setMenuPos(null)
       return
     }
     const update = () => {
-      const btn = visibleSizeTrigger()
+      const btn = visibleMenuTrigger(openMenu)
       if (!btn) {
-        setSizeMenuOpen(false)
+        setOpenMenu(null)
         return
       }
       const rect = btn.getBoundingClientRect()
       if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        setSizeMenuOpen(false)
+        setOpenMenu(null)
         return
       }
-      const pos = measureSizeMenu()
-      if (pos) setSizeMenuPos(pos)
+      const pos = measureMenu(openMenu, 3)
+      if (pos) setMenuPos(pos)
     }
     update()
     window.addEventListener('resize', update)
@@ -305,7 +336,7 @@ export function ImagePage({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [sizeMenuOpen])
+  }, [openMenu])
 
   useEffect(() => {
     return () => {
@@ -359,34 +390,28 @@ export function ImagePage({
     })
   }, [caseCat, caseQuery])
 
-  async function generate() {
+  /** 点“生成图片”：任务交给 App 跑，本页卸载了也不停。 */
+  function startGenerate() {
     const p = prompt.trim()
-    if (!p || generating) return
-    setGenerating(true)
-    setGenError('')
-    setResultUrl(null)
-    setGenModel('agnes-image-2.5-flash')
-    const ctrl = new AbortController()
-    abortRef.current = ctrl
-    // 服务端最长等 150 秒；这里 180 秒兜底，避免请求无限挂着。
-    const timer = window.setTimeout(() => ctrl.abort(), 180_000)
-    try {
-      const r = await generateServerImage(p, size, ctrl.signal)
-      setResultUrl(r.imageUrl)
-      setGenModel(shortImageModel(r.model) || 'agnes-image-2.5-flash')
-      pushHistory({ id: uid(), kind: 'generated', prompt: p, dataUrl: r.imageUrl, createdAt: Date.now() })
-    } catch (e) {
-      setGenError(e instanceof Error ? e.message : '生成失败')
-    } finally {
-      window.clearTimeout(timer)
-      setGenerating(false)
-      abortRef.current = null
-    }
+    if (!p || genTask.phase === 'generating') return
+    setCancelNotice(false)
+    onStartImageGeneration(p, aspect, quality)
   }
+
+  // 选单跟上当前任务的设置：切走回来（组件重挂载）或后台出图时，
+  // 选单显示的就是出这张图的尺寸/清晰度，再画一张沿用同一套；
+  // 空闲时不同步，不动用户自己选好的值。
+  useEffect(() => {
+    if (genTask.phase === 'generating' || genTask.phase === 'done') {
+      setAspect(genTask.aspect)
+      setQuality(genTask.quality)
+    }
+  }, [genTask.phase, genTask.aspect, genTask.quality])
 
   /** 下载生成的真图：data URL 直接下；远程地址先抓成 blob 再下，
    *  抓不到（跨域）时新标签页打开原图。 */
   async function downloadResult() {
+    const resultUrl = genTask.imageUrl
     if (!resultUrl) return
     const ext = resultUrl.startsWith('data:image/jpeg')
       ? 'jpg'
@@ -475,7 +500,7 @@ export function ImagePage({
   }
 
   function pushCardHistory() {
-    pushHistory({
+    onPushImageHistory({
       id: uid(),
       kind: 'card',
       templateId: cardTemplate.id,
@@ -624,14 +649,27 @@ export function ImagePage({
                   size="sm"
                   className="min-w-0 !px-3"
                   aria-label="选择尺寸"
-                  aria-expanded={sizeMenuOpen}
+                  aria-expanded={openMenu === 'aspect'}
                   aria-haspopup="menu"
                   icon={<HugeiconsIcon icon={ChevronDownIcon} />}
                   iconPosition="end"
-                  onClick={toggleSizeMenu}
-                  data-testid="image-size-trigger"
+                  onClick={() => toggleMenu('aspect')}
+                  data-testid="image-aspect-trigger"
                 >
-                  <span className="min-w-0 truncate">{size}</span>
+                  <span className="min-w-0 truncate">{aspect}</span>
+                </GlassButton>
+                <GlassButton
+                  size="sm"
+                  className="min-w-0 !px-3"
+                  aria-label="选择清晰度"
+                  aria-expanded={openMenu === 'quality'}
+                  aria-haspopup="menu"
+                  icon={<HugeiconsIcon icon={ChevronDownIcon} />}
+                  iconPosition="end"
+                  onClick={() => toggleMenu('quality')}
+                  data-testid="image-quality-trigger"
+                >
+                  <span className="min-w-0 truncate">{quality}</span>
                 </GlassButton>
                 <GlassButton
                   size="md"
@@ -639,90 +677,54 @@ export function ImagePage({
                   className="bg-violet-600 text-white"
                   icon={<HugeiconsIcon icon={SparklesIcon} />}
                   iconPosition="start"
-                  disabled={generating || !prompt.trim()}
-                  onClick={() => void generate()}
+                  disabled={genTask.phase === 'generating' || !prompt.trim()}
+                  data-testid="image-generate"
+                  onClick={startGenerate}
                 >
-                  {generating ? '正在出图…' : '生成图片'}
+                  {genTask.phase === 'generating' ? '正在出图…' : '生成图片'}
                 </GlassButton>
-                {generating && genModel && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genModel} 出图中…</span>}
+                {genTask.phase === 'generating' && (
+                  <GlassButton
+                    size="md"
+                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                    iconPosition="start"
+                    data-testid="image-cancel-gen"
+                    onClick={() => {
+                      onCancelImageGeneration()
+                      setCancelNotice(true)
+                    }}
+                  >
+                    取消
+                  </GlassButton>
+                )}
+                {genTask.phase === 'generating' && genTask.model && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genTask.model} 出图中…</span>}
               </div>
-              {genError && <p className="text-sm text-red-600 dark:text-red-400">{genError}</p>}
+              {genTask.phase === 'error' && genTask.error && <p className="text-sm text-red-600 dark:text-red-400">{genTask.error}</p>}
+              {cancelNotice && genTask.phase === 'idle' && (
+                <p data-testid="image-gen-cancelled" className="text-sm text-neutral-500 dark:text-neutral-400">
+                  已取消
+                </p>
+              )}
             </div>
 
-            {/* 尺寸下拉菜单：fixed 定位贴着触发器弹，点外面 / Esc 关 */}
-            {sizeMenuOpen && (
-              <div className="fixed inset-0 z-50">
-                <button
-                  type="button"
-                  aria-label="关闭尺寸选择"
-                  className="absolute inset-0 cursor-pointer"
-                  onClick={() => setSizeMenuOpen(false)}
-                />
-                <div
-                  role="menu"
-                  aria-label="选择尺寸"
-                  data-testid="image-size-menu"
-                  className={sizeMenuPos ? 'absolute' : 'invisible absolute'}
-                  style={
-                    sizeMenuPos
-                      ? {
-                          ...(sizeMenuPos.top !== undefined
-                            ? { top: sizeMenuPos.top }
-                            : { bottom: sizeMenuPos.bottom }),
-                          left: sizeMenuPos.left,
-                          width: sizeMenuPos.width,
-                        }
-                      : { bottom: 120, left: 8, width: 220 }
-                  }
-                >
-                  {/* 玻璃卡片同模型面板的做法：外层卡片不滚、内层滚，
-                      玻璃画布永远盖满整张卡，不会底部透底。 */}
-                  <GlassCard
-                    live
-                    className="flex min-h-0 flex-col p-1.5"
-                    style={sizeMenuPos?.maxHeight ? { maxHeight: sizeMenuPos.maxHeight } : undefined}
-                  >
-                    <div className="nice-scroll min-h-0 overflow-y-auto">
-                      {IMAGE_SIZES.map((s) => {
-                        const selected = s === size
-                        return (
-                          <button
-                            key={s}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={selected}
-                            onClick={() => {
-                              setSize(s)
-                              setSizeMenuOpen(false)
-                            }}
-                            className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-sm outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
-                          >
-                            <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
-                              {selected ? <HugeiconsIcon icon={CheckIcon} size={16} /> : null}
-                            </span>
-                            <span className="flex-1 font-medium text-neutral-900 dark:text-white">{s}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </GlassCard>
-                </div>
-              </div>
-            )}
+            {/* 尺寸 / 清晰度下拉菜单：fixed 定位贴着各自触发器弹，点外面 / Esc 关 */}
+            {renderSelectMenu('aspect', 'image-aspect-menu', '选择尺寸', ASPECTS, aspect, setAspect)}
+            {renderSelectMenu('quality', 'image-quality-menu', '选择清晰度', QUALITIES, quality, setQuality)}
 
-            {/* 生成结果 */}
-            {(generating || resultUrl) && (
+            {/* 生成结果：生成中显示进度；出图后显示结果。任务在 App 级，
+                切走回来也能看到。 */}
+            {(genTask.phase === 'generating' || genTask.phase === 'done') && (
               <div className="flex flex-col gap-3 rounded-2xl bg-white/55 p-4 dark:bg-black/30">
-                {generating && !resultUrl && (
+                {genTask.phase === 'generating' && !genTask.imageUrl && (
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">
                     正在出图，一般要几十秒，请稍等…
                   </p>
                 )}
-                {resultUrl && (
+                {genTask.phase === 'done' && genTask.imageUrl && (
                   <>
                     <img
-                      src={resultUrl}
-                      alt={prompt}
+                      src={genTask.imageUrl}
+                      alt={genTask.prompt}
                       data-testid="generated-image"
                       className="max-h-96 w-full rounded-xl bg-white object-contain"
                     />
@@ -741,10 +743,12 @@ export function ImagePage({
                         size="md"
                         icon={<HugeiconsIcon icon={SparklesIcon} />}
                         iconPosition="start"
-                        disabled={generating}
                         onClick={() => {
-                          setResultUrl(null)
-                          void generate()
+                          // 再画一张用当前选单的尺寸/清晰度 + 出这张图的提示词。
+                          // （后台出图回来时，选单已由上面的 effect 同步成
+                          // 这张图的设置，所以沿用的还是同一套。）
+                          setCancelNotice(false)
+                          onStartImageGeneration(genTask.prompt, aspect, quality)
                         }}
                       >
                         再画一张
@@ -1063,13 +1067,13 @@ export function ImagePage({
         {/* 历史 */}
         <div className="flex flex-col gap-3">
           <h2 className="text-base font-semibold text-neutral-900 dark:text-white">
-            历史 <span className="font-normal text-neutral-500 dark:text-neutral-400">（最多 {MAX_HISTORY} 条，存在本机浏览器里）</span>
+            历史 <span className="font-normal text-neutral-500 dark:text-neutral-400">（最多 {MAX_IMAGE_HISTORY} 条，存在本机浏览器里）</span>
           </h2>
-          {history.length === 0 ? (
+          {imageHistory.length === 0 ? (
             <p className="text-sm text-neutral-500 dark:text-neutral-400">还没有生成记录，画一张图或做一张卡片就会出现在这里。</p>
           ) : (
             <ul className="flex flex-col gap-2" data-testid="history-list">
-              {history.map((item) => (
+              {imageHistory.map((item) => (
                 <li
                   key={item.id}
                   className="flex items-center gap-3 rounded-2xl bg-white/55 px-3 py-2.5 dark:bg-black/30"
@@ -1093,7 +1097,7 @@ export function ImagePage({
                       if (item.kind === 'generated') {
                         setMode('draw')
                         setPrompt(item.prompt)
-                        setResultUrl(item.dataUrl)
+                        onShowHistoryGenerated(item)
                       } else {
                         restoreCardHistory(item)
                       }
@@ -1106,7 +1110,7 @@ export function ImagePage({
                     className="!px-0 w-8 hover:text-red-500 dark:hover:text-red-400"
                     icon={<HugeiconsIcon icon={Delete02Icon} />}
                     aria-label="删除这条历史"
-                    onClick={() => removeHistory(item.id)}
+                    onClick={() => onRemoveImageHistory(item.id)}
                   >
                     <span className="sr-only">删除</span>
                   </GlassButton>

@@ -135,15 +135,25 @@ function dataUrlBytes(dataUrl: string): number {
   return Math.max(0, Math.floor((b64.length * 3) / 4) - padding)
 }
 
-/** 带超时的 fetch：超时用“竞速拒绝 + abort”双保险。 */
+/** 带超时的 fetch：超时用“竞速拒绝 + abort”双保险。
+ *  externalSignal 是调用方传进来的取消信号（这里是客户端请求的
+ *  signal）：用户点取消、断开连接时上游调用也跟着断，不让它在
+ *  服务端空跑完 150 秒。 */
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
   const controller = new AbortController()
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   let timedOut = false
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal?.aborted) {
+    controller.abort()
+  } else {
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
+  }
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
       timedOut = true
@@ -162,6 +172,7 @@ async function fetchWithTimeout(
     throw err
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
   }
 }
 
@@ -170,12 +181,14 @@ async function fetchJsonWithTimeout(
   url: string,
   apiKey: string,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<unknown | null> {
   try {
     const res = await fetchWithTimeout(
       url,
       { headers: { Authorization: `Bearer ${apiKey}` } },
       timeoutMs,
+      externalSignal,
     )
     if (!res.ok) return null
     return await res.json().catch(() => null)
@@ -207,12 +220,14 @@ function parseUpstreamModelIds(data: unknown): string[] {
  */
 async function resolveImageModel(
   base: ServerModel,
+  externalSignal?: AbortSignal,
 ): Promise<{ model: string; discovered: boolean }> {
   for (const q of ['kind=image', 'kind=all']) {
     const data = await fetchJsonWithTimeout(
       `${base.baseUrl}/models?${q}`,
       base.apiKey,
       MODELS_TIMEOUT_MS,
+      externalSignal,
     )
     const hit = parseUpstreamModelIds(data).find((id) =>
       id.toLowerCase().includes(IMAGE_MODEL_HINT),
@@ -316,7 +331,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ ok: false, error: '参考图格式不对' }, 400)
   }
 
-  const { model, discovered } = await resolveImageModel(base)
+  // 客户端的取消信号一路传给上游：用户点取消或断开时，
+  // 模型查找和生图调用都尽量跟着停，不空跑。
+  const clientSignal = context.request.signal
+  const { model, discovered } = await resolveImageModel(base, clientSignal)
 
   const upstreamBody: Record<string, unknown> = { model, prompt, size }
   if (image !== null) upstreamBody.image = image
@@ -338,6 +356,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           body: JSON.stringify(upstreamBody),
         },
         IMAGE_TIMEOUT_MS,
+        clientSignal,
       )
     } catch (err) {
       if (err instanceof Error && err.message === 'timeout') {

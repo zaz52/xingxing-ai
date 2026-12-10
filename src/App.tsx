@@ -44,12 +44,25 @@ import {
   EFFORT_LEVELS,
   NotConfiguredError,
   fetchServerStatus,
+  generateServerImage,
   isEffortLevel,
   messageToApi,
   streamServerChat,
   titleFor,
   uid,
 } from '@/lib/chat'
+import {
+  IMAGE_HISTORY_KEY,
+  MAX_IMAGE_HISTORY,
+  idleImageGenTask,
+  loadImageHistory,
+  resolveImageSize,
+  shortImageModel,
+  type Aspect,
+  type HistoryItem,
+  type ImageGenTask,
+  type Quality,
+} from '@/lib/image-gen'
 import {
   MAX_ATTACHMENTS,
   filesToAttachments,
@@ -195,6 +208,111 @@ export default function App() {
   // 在 ImagePage 里，view 已经是 image 时再点不会重挂载，必须靠这个
   // 信号把 mode 重置回画图页，否则在做卡片页点它没反应。
   const [imageResetNonce, setImageResetNonce] = useState(0)
+  // 生图任务与历史提升到 App 级：切到聊天 / 做卡片 / 提示词会卸载
+  // ImagePage，任务状态放组件里就跟着丢了；放这里请求继续跑，出图后
+  // 自动记进历史，回到画图页能看到进度或结果。浏览器切后台、手机
+  // 锁屏这类系统级挂起不在本次范围。
+  const [imageHistory, setImageHistory] = useState<HistoryItem[]>(loadImageHistory)
+  const [genTask, setGenTask] = useState<ImageGenTask>(idleImageGenTask)
+  const genAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(IMAGE_HISTORY_KEY, JSON.stringify(imageHistory))
+    } catch {
+      // 存满了就丢最旧的一半再试一次
+      try {
+        localStorage.setItem(IMAGE_HISTORY_KEY, JSON.stringify(imageHistory.slice(0, 10)))
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }, [imageHistory])
+
+  function pushImageHistory(item: HistoryItem) {
+    setImageHistory((prev) => [item, ...prev].slice(0, MAX_IMAGE_HISTORY))
+  }
+
+  function removeImageHistory(id: string) {
+    setImageHistory((prev) => prev.filter((x) => x.id !== id))
+  }
+
+  /** 开始一次生图：请求挂在 App 级，ImagePage 卸载了也不停。 */
+  async function startImageGeneration(prompt: string, aspect: Aspect, quality: Quality) {
+    if (genTask.phase === 'generating') return
+    const size = resolveImageSize(aspect, quality)
+    const ctrl = new AbortController()
+    genAbortRef.current = ctrl
+    setGenTask({
+      phase: 'generating',
+      prompt,
+      aspect,
+      quality,
+      size,
+      imageUrl: null,
+      model: 'agnes-image-2.5-flash',
+      error: '',
+      startedAt: Date.now(),
+    })
+    // 服务端最长等 150 秒；这里 180 秒兜底，避免请求无限挂着。
+    const timer = window.setTimeout(() => ctrl.abort(), 180_000)
+    try {
+      const r = await generateServerImage(prompt, size, ctrl.signal)
+      setGenTask({
+        phase: 'done',
+        prompt,
+        aspect,
+        quality,
+        size,
+        imageUrl: r.imageUrl,
+        model: shortImageModel(r.model) || 'agnes-image-2.5-flash',
+        error: '',
+        startedAt: Date.now(),
+      })
+      pushImageHistory({ id: uid(), kind: 'generated', prompt, dataUrl: r.imageUrl, createdAt: Date.now() })
+    } catch (e) {
+      // 取消就是用户点的：回到空闲，不记历史、不留报错。
+      if (ctrl.signal.aborted) {
+        setGenTask(idleImageGenTask)
+      } else {
+        setGenTask({
+          phase: 'error',
+          prompt,
+          aspect,
+          quality,
+          size,
+          imageUrl: null,
+          model: '',
+          error: e instanceof Error ? e.message : '生成失败',
+          startedAt: Date.now(),
+        })
+      }
+    } finally {
+      window.clearTimeout(timer)
+      genAbortRef.current = null
+    }
+  }
+
+  /** 取消正在跑的生图：中断请求；回到空闲由 start 里的 catch 负责。 */
+  function cancelImageGeneration() {
+    if (genTask.phase !== 'generating') return
+    genAbortRef.current?.abort()
+  }
+
+  /** 历史里点“打开”一条已生成的图：回到画图页直接看这张图。 */
+  function showHistoryGenerated(item: Extract<HistoryItem, { kind: 'generated' }>) {
+    setGenTask({
+      phase: 'done',
+      prompt: item.prompt,
+      aspect: '1:1',
+      quality: '标准',
+      size: '1*1',
+      imageUrl: item.dataUrl,
+      model: '',
+      error: '',
+      startedAt: item.createdAt,
+    })
+  }
   // 桌面侧边栏是否收起（默认展开常驻）；手机上汉堡打开的是抽屉。
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
@@ -1101,6 +1219,13 @@ export default function App() {
           <HugeiconsIcon icon={AiImage01Icon} />
         </span>
         做图
+        {genTask.phase === 'generating' && (
+          <span
+            data-testid="image-gen-indicator"
+            aria-label="正在生成图片"
+            className="ml-auto size-2 shrink-0 animate-pulse rounded-full bg-violet-600"
+          />
+        )}
       </button>
       <button
         type="button"
@@ -1635,7 +1760,18 @@ export default function App() {
         <div className="flex min-h-0 min-w-0 flex-col">
           {topBar}
           {view === 'image' ? (
-            <ImagePage resetNonce={imageResetNonce} />
+            <ImagePage
+              resetNonce={imageResetNonce}
+              genTask={genTask}
+              imageHistory={imageHistory}
+              onStartImageGeneration={(prompt, aspect, quality) =>
+                void startImageGeneration(prompt, aspect, quality)
+              }
+              onCancelImageGeneration={cancelImageGeneration}
+              onPushImageHistory={pushImageHistory}
+              onRemoveImageHistory={removeImageHistory}
+              onShowHistoryGenerated={showHistoryGenerated}
+            />
           ) : view === 'prompts' ? (
             <PromptPage onSendToChat={sendPromptToChat} />
           ) : (
@@ -1648,7 +1784,18 @@ export default function App() {
       <div className="relative flex h-full flex-col md:hidden">
         {topBar}
         {view === 'image' ? (
-          <ImagePage resetNonce={imageResetNonce} />
+          <ImagePage
+            resetNonce={imageResetNonce}
+            genTask={genTask}
+            imageHistory={imageHistory}
+            onStartImageGeneration={(prompt, aspect, quality) =>
+              void startImageGeneration(prompt, aspect, quality)
+            }
+            onCancelImageGeneration={cancelImageGeneration}
+            onPushImageHistory={pushImageHistory}
+            onRemoveImageHistory={removeImageHistory}
+            onShowHistoryGenerated={showHistoryGenerated}
+          />
         ) : view === 'prompts' ? (
           <PromptPage onSendToChat={sendPromptToChat} />
         ) : (
