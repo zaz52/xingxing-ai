@@ -13,6 +13,8 @@ export const STUDY_PLANS_KEY = 'xingxing-ai:study-plans:v1'
 export const STUDY_QUIZ_HISTORY_KEY = 'xingxing-ai:study-quiz-history:v1'
 /** 学习助手输入框的草稿：切走、刷新、版本自更新重载都不丢字。 */
 export const STUDY_DRAFT_KEY = 'xingxing-ai:study-draft:v1'
+/** 学习页当前子页签：刷新后回到刷新前那个子页签。 */
+export const STUDY_TAB_KEY = 'xingxing-ai:study-tab:v1'
 
 export type StudyAssistantSession = ChatSession
 

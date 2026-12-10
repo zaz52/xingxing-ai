@@ -5,12 +5,16 @@
  * 文案和示例内容只用中性学习内容，不出现情侣相关内容。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowUp02Icon,
   BookOpen01Icon,
+  Camera01Icon,
   Cancel01Icon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   Copy01Icon,
   Delete02Icon,
   Edit02Icon,
@@ -20,16 +24,27 @@ import {
   Search01Icon,
   SparklesIcon,
   Target01Icon,
+  ZapIcon,
 } from '@hugeicons/core-free-icons'
 import { GlassButton, GlassCard } from './liquid-glass'
 import { Markdown } from './Markdown'
 import {
+  EFFORT_LEVELS,
   NotConfiguredError,
   messageToApi,
   streamServerChat,
   uid,
 } from '../lib/chat'
-import type { ApiMessage, ChatMessage } from '../lib/chat'
+import type {
+  ApiMessage,
+  ChatImage,
+  ChatMessage,
+  EffortLevel,
+  QuotaInfo,
+  ServerModelInfo,
+} from '../lib/chat'
+import { filesToAttachments, MAX_ATTACHMENTS } from '../lib/attachments'
+import type { Attachment } from '../lib/attachments'
 import {
   STUDY_DECKS_KEY,
   STUDY_DRAFT_KEY,
@@ -37,6 +52,7 @@ import {
   STUDY_PLANS_KEY,
   STUDY_QUIZ_HISTORY_KEY,
   STUDY_SESSIONS_KEY,
+  STUDY_TAB_KEY,
   STUDY_TUTOR_INSTRUCTION,
   assistantTitleFor,
   cardsPrompt,
@@ -78,6 +94,41 @@ const chipCls = (active: boolean) =>
   }`
 const cardCls =
   'rounded-2xl bg-white/55 px-4 py-3 dark:bg-black/30'
+
+/** 思考等级三档文案：与主聊天同一套（低/中/高 → 轻度/中度/深度）。 */
+const STUDY_EFFORT_LABELS: Record<EffortLevel, string> = {
+  low: '轻度',
+  medium: '中度',
+  high: '深度',
+}
+
+/** 学习助手模型面板里的额度细条：与主聊天 QuotaBar 同一口径
+ *  （真实数据，没有数据不显示），只做展示。 */
+function StudyQuotaBar({ quota }: { quota: QuotaInfo | undefined }) {
+  if (!quota) return null
+  if (!quota.unlimited && (quota.remaining === null || quota.remaining === undefined)) {
+    return null
+  }
+  const pct = quota.unlimited
+    ? 100
+    : Math.max(0, Math.min(100, quota.remaining ?? 0))
+  const text = quota.unlimited
+    ? '不限量'
+    : `剩 ${Math.round(pct)}%${quota.display ? ` · ${quota.display}` : ''}`
+  return (
+    <span className="block w-full" title={text}>
+      <span className="block h-1 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+        <span
+          className="block h-full rounded-full bg-violet-500"
+          style={{ width: `${pct}%` }}
+        />
+      </span>
+      <span className="mt-1 block text-[11px] leading-4 text-neutral-500 dark:text-neutral-400">
+        {text}
+      </span>
+    </span>
+  )
+}
 
 /** 复制纯文本：剪贴板 API 不可用时用隐藏 textarea 兜底。 */
 async function copyText(text: string): Promise<boolean> {
@@ -121,14 +172,21 @@ async function askAiOnce(
 }
 
 /** 学习助手的人设只发给模型：拼在本次对话第一条用户消息前面，
- *  不写进本地对话记录，用户看不到这段设定。 */
-function tutorHistory(messages: ChatMessage[]): ApiMessage[] {
-  const api = messages.map((m) => messageToApi(m))
+ *  不写进本地对话记录，用户看不到这段设定。带图片时那条消息的
+ *  content 是数组，就在最前面加一段文字 part。 */
+function tutorHistory(api: ApiMessage[]): ApiMessage[] {
   const firstUser = api.findIndex((m) => m.role === 'user')
-  if (firstUser >= 0 && typeof api[firstUser].content === 'string') {
+  if (firstUser < 0) return api
+  const first = api[firstUser]
+  if (typeof first.content === 'string') {
     api[firstUser] = {
-      ...api[firstUser],
-      content: `${STUDY_TUTOR_INSTRUCTION}\n\n${api[firstUser].content}`,
+      ...first,
+      content: `${STUDY_TUTOR_INSTRUCTION}\n\n${first.content}`,
+    }
+  } else {
+    api[firstUser] = {
+      ...first,
+      content: [{ type: 'text', text: STUDY_TUTOR_INSTRUCTION }, ...first.content],
     }
   }
   return api
@@ -138,9 +196,22 @@ function tutorHistory(messages: ChatMessage[]): ApiMessage[] {
 function StudyAssistant({
   modelId,
   serverReady,
+  serverModels,
+  quotas,
+  effort,
+  onEffortChange,
+  onSelectModel,
 }: {
   modelId: string | null
   serverReady: boolean
+  /** 服务端模型列表（模型面板用，与主聊天同一份）。 */
+  serverModels: ServerModelInfo[]
+  quotas: QuotaInfo[]
+  /** 思考等级是全局的：与主聊天同一个值，面板里改完两边同步。 */
+  effort: EffortLevel
+  onEffortChange: (lv: EffortLevel) => void
+  /** 切模型只改全局选择，主聊天同步用同一个选择。 */
+  onSelectModel: (id: string) => void
 }) {
   const [sessions, setSessions] = useState<StudyAssistantSession[]>(() =>
     loadJson<StudyAssistantSession[]>(STUDY_SESSIONS_KEY, []),
@@ -158,6 +229,24 @@ function StudyAssistant({
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  // 附件：复用主聊天同一条管线（filesToAttachments：图片压缩 1568px、
+  // 文本 .txt/.md 拼入、一次最多 3 个）。只随请求转发，不存服务端。
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [dragOver, setDragOver] = useState(false)
+  const dragCounterRef = useRef(0)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  // 模型面板：复用主聊天面板的做法——贴着触发器往上弹、不盖输入框、
+  // 不出屏幕，点外面/Esc 收起。
+  const [modelPanelOpen, setModelPanelOpen] = useState(false)
+  const [listExpanded, setListExpanded] = useState(false)
+  const [panelPos, setPanelPos] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+    width: number
+    maxHeight?: number
+  } | null>(null)
 
   useEffect(() => {
     saveJson(STUDY_SESSIONS_KEY, sessions)
@@ -225,9 +314,142 @@ function StudyAssistant({
     abortRef.current?.abort()
   }
 
+  /** 把一批文件转成待发附件；不支持、超大只报原因，不弹假成功。 */
+  async function addFiles(list: FileList | File[]) {
+    if (sending) return
+    const files = Array.from(list)
+    if (files.length === 0) return
+    const { added, errors } = await filesToAttachments(files, attachments.length)
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added])
+    }
+    setError(errors.length > 0 ? errors[0] : '')
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((a) => a.id !== id))
+  }
+
+  function onDragEnter(e: React.DragEvent) {
+    e.preventDefault()
+    dragCounterRef.current += 1
+    setDragOver(true)
+  }
+
+  function onDragOver(e: React.DragEvent) {
+    e.preventDefault()
+  }
+
+  function onDragLeave(e: React.DragEvent) {
+    e.preventDefault()
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+    if (dragCounterRef.current === 0) setDragOver(false)
+  }
+
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault()
+    dragCounterRef.current = 0
+    setDragOver(false)
+    if (sending) return
+    void addFiles(e.dataTransfer.files)
+  }
+
+  /** 剪贴板粘贴：有图片就当附件收下，文字照常粘贴进输入框。 */
+  function onPaste(e: React.ClipboardEvent) {
+    const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+      f.type.startsWith('image/'),
+    )
+    if (files.length === 0) return
+    e.preventDefault()
+    void addFiles(files)
+  }
+
+  const selectedLabel = modelId
+    ? (serverModels.find((m) => m.id === modelId)?.label ?? '')
+    : ''
+
+  function quotaFor(model: string): QuotaInfo | undefined {
+    const provider = model.split('/')[0]
+    if (!provider) return undefined
+    return quotas.find((q) => q.provider === provider)
+  }
+
+  // 模型下拉面板：打开时量可见触发器的位置，面板贴着触发器往上弹出
+  // （触发器在输入卡片工具栏里、靠近屏幕底部，往下弹会盖住输入框、
+  // 甚至出屏幕）。桌面和手机各渲染一个触发器（另一个 display:none），
+  // 只量可见的那个；量按钮本身的矩形，不量父容器。
+  const measureStudyPanel = () => {
+    const btn = Array.from(
+      document.querySelectorAll('button[data-testid="study-model-trigger"]'),
+    ).find((b) => {
+      const r = (b as HTMLElement).getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }) as HTMLElement | undefined
+    if (!btn) return null
+    const rect = btn.getBoundingClientRect()
+    const width = Math.min(416, window.innerWidth - 16)
+    const left = Math.max(
+      8,
+      Math.min(rect.left, window.innerWidth - width - 8),
+    )
+    const above = rect.top - 16
+    const below = window.innerHeight - rect.bottom - 16
+    if (above >= 240 || above >= below) {
+      return {
+        bottom: window.innerHeight - rect.top + 8,
+        left,
+        width,
+        maxHeight: Math.min(window.innerHeight * 0.7, above),
+      }
+    }
+    return {
+      top: rect.bottom + 8,
+      left,
+      width,
+      maxHeight: Math.min(window.innerHeight * 0.7, below),
+    }
+  }
+
+  // 打开面板前先量好位置再打开：面板第一帧就落在触发器上方，
+  // 不会先在左上角闪一下再跳过去。
+  const toggleStudyModelPanel = () => {
+    if (!modelPanelOpen) {
+      const pos = measureStudyPanel()
+      if (pos) setPanelPos(pos)
+    }
+    setModelPanelOpen((v) => !v)
+  }
+
+  useEffect(() => {
+    if (!modelPanelOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelPanelOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [modelPanelOpen])
+
+  // 面板打开期间跟随窗口大小变化重算位置。useLayoutEffect 在绘制前跑，
+  // 面板不会先出现在错误位置再跳过去；量好位置之前面板不显示。
+  useLayoutEffect(() => {
+    if (!modelPanelOpen) {
+      setPanelPos(null)
+      return
+    }
+    const pos = measureStudyPanel()
+    if (pos) setPanelPos(pos)
+    const onResize = () => {
+      const p = measureStudyPanel()
+      if (p) setPanelPos(p)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [modelPanelOpen])
+
   async function send(text: string) {
     const q = text.trim()
-    if (!q || sending) return
+    const atts = attachments
+    if ((!q && atts.length === 0) || sending) return
     if (!serverReady || !modelId) {
       setError('管理员尚未接入模型')
       return
@@ -240,19 +462,55 @@ function StudyAssistant({
       setActiveId(s0.id)
     }
     const sessionId = session.id
-    const userMsg: ChatMessage = { id: uid(), role: 'user', content: q }
+    // 图片存缩略图进对话记录展示；文本文件只记文件名，内容只发这一次。
+    const imageAtts = atts.filter(
+      (a) => a.kind === 'image' && a.thumbUrl,
+    )
+    const textAtts = atts.filter((a) => a.kind === 'text')
+    const userMsg: ChatMessage = {
+      id: uid(),
+      role: 'user',
+      content: q,
+      images:
+        imageAtts.length > 0
+          ? imageAtts.map((a) => ({ name: a.name, dataUrl: a.thumbUrl as string }))
+          : undefined,
+      files:
+        textAtts.length > 0
+          ? textAtts.map((a) => ({ name: a.name }))
+          : undefined,
+    }
     const assistantMsg: ChatMessage = { id: uid(), role: 'assistant', content: '' }
     updateSession(sessionId, (s) => ({
       ...s,
       title:
-        s.messages.length === 0 ? assistantTitleFor(q) : s.title,
+        s.messages.length === 0
+          ? assistantTitleFor(q || atts[0]?.name || '')
+          : s.title,
       messages: [...s.messages, userMsg, assistantMsg],
     }))
     setInput('')
     saveJson(STUDY_DRAFT_KEY, '')
+    setAttachments([])
     setError('')
     setSending(true)
-    const apiHistory = tutorHistory([...session.messages, userMsg])
+    // 发给模型的那条消息：文字后面拼上文本文件内容（标注文件名），
+    // 图片用压缩后的全尺寸图；历史消息里的图片只用缩略图。
+    const apiTextParts = [q]
+    for (const a of textAtts) {
+      apiTextParts.push(`\n\n[文件：${a.name}]\n${a.text ?? ''}`)
+    }
+    const apiText = apiTextParts.join('').trim()
+    const fullImages: ChatImage[] = imageAtts
+      .filter((a) => a.dataUrl)
+      .map((a) => ({ name: a.name, dataUrl: a.dataUrl as string }))
+    const apiHistory = tutorHistory(
+      [...session.messages, userMsg].map((m) =>
+        m.id === userMsg.id
+          ? messageToApi({ ...m, content: apiText }, fullImages)
+          : messageToApi(m),
+      ),
+    )
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -270,7 +528,7 @@ function StudyAssistant({
           }))
         },
         controller.signal,
-        {},
+        { effort },
       )
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
@@ -296,7 +554,14 @@ function StudyAssistant({
   const canSend = serverReady && modelId !== null
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div
+      className="relative flex min-h-0 flex-1 flex-col gap-3"
+      data-testid="study-assistant"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       {/* 对话切换：下拉选对话 + 新对话 + 删除当前对话 */}
       <div className="flex items-center gap-2">
         <select
@@ -371,6 +636,30 @@ function StudyAssistant({
                     material="tinted"
                     className="max-w-[85%] bg-violet-600 px-4 py-3 text-white"
                   >
+                    {m.images && m.images.length > 0 && (
+                      <span className="mb-2 flex flex-wrap gap-2">
+                        {m.images.map((img) => (
+                          <img
+                            key={img.name}
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="max-h-40 max-w-full rounded-xl object-cover"
+                          />
+                        ))}
+                      </span>
+                    )}
+                    {m.files && m.files.length > 0 && (
+                      <span className="mb-2 flex flex-wrap gap-2">
+                        {m.files.map((f) => (
+                          <span
+                            key={f.name}
+                            className="rounded-full bg-white/20 px-2 py-0.5 text-xs text-white"
+                          >
+                            {f.name}
+                          </span>
+                        ))}
+                      </span>
+                    )}
                     {m.content !== '' && <Markdown content={m.content} />}
                   </GlassCard>
                 </div>
@@ -411,7 +700,102 @@ function StudyAssistant({
         )}
       </div>
 
+      {dragOver && !sending && (
+        <div
+          data-testid="study-drag-overlay"
+          className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-violet-500 bg-violet-500/10"
+        >
+          <p className="rounded-full bg-violet-600 px-4 py-2 text-base font-medium text-white">
+            松手上传文件
+          </p>
+        </div>
+      )}
+
       <GlassCard live className="p-2">
+        {attachments.length > 0 && (
+          <div
+            className="mb-2 flex flex-wrap gap-2 px-1 pt-1"
+            data-testid="study-attachments"
+          >
+            {attachments.map((a) => (
+              <span
+                key={a.id}
+                className="relative flex items-center gap-1.5 rounded-xl border border-black/10 bg-white/70 py-1 pl-1.5 pr-1 text-xs text-neutral-800 dark:border-white/10 dark:bg-white/10 dark:text-neutral-100"
+              >
+                {a.kind === 'image' && a.thumbUrl ? (
+                  <img
+                    src={a.thumbUrl}
+                    alt={a.name}
+                    className="h-11 w-11 rounded-lg object-cover"
+                  />
+                ) : (
+                  <span className="max-w-40 truncate px-1">{a.name}</span>
+                )}
+                {a.kind === 'image' && (
+                  <span className="max-w-24 truncate">{a.name}</span>
+                )}
+                <button
+                  type="button"
+                  aria-label={`去掉附件 ${a.name}`}
+                  onClick={() => removeAttachment(a.id)}
+                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-black/10 text-neutral-600 outline-none hover:bg-black/20 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:bg-white/15 dark:text-neutral-200"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} />
+                </button>
+              </span>
+            ))}
+            <span className="self-center text-xs text-neutral-500 dark:text-neutral-400">
+              {attachments.length}/{MAX_ATTACHMENTS}
+            </span>
+          </div>
+        )}
+        {/* 工具栏：模型 pill + 上传 + 拍照（与主聊天同一套做法）。 */}
+        <div className="flex items-center gap-2 px-1 pb-1 pt-1">
+          {serverReady && modelId ? (
+            <GlassButton
+              size="sm"
+              className="min-w-0 max-w-56 !shrink overflow-hidden !px-3 [&_[data-glass-in]]:min-w-0"
+              aria-label="学习助手选择模型"
+              aria-expanded={modelPanelOpen}
+              aria-haspopup="dialog"
+              icon={<HugeiconsIcon icon={ChevronDownIcon} />}
+              iconPosition="end"
+              onClick={toggleStudyModelPanel}
+              data-testid="study-model-trigger"
+            >
+              <span className="min-w-0 truncate">{`${selectedLabel} ${STUDY_EFFORT_LABELS[effort]}`}</span>
+            </GlassButton>
+          ) : (
+            <span className="min-w-0 max-w-56 shrink-0 truncate px-1 text-[13px] text-neutral-500 dark:text-neutral-400">
+              {serverReady ? '尚未接入模型' : '正在确认…'}
+            </span>
+          )}
+          <span className="flex-1" />
+          <GlassButton
+            size="sm"
+            className="shrink-0 !px-0 w-8"
+            icon={<HugeiconsIcon icon={PlusSignIcon} />}
+            aria-label="添加附件"
+            title="添加附件"
+            disabled={sending}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="study-attach-add"
+          >
+            <span className="sr-only">添加附件</span>
+          </GlassButton>
+          <GlassButton
+            size="sm"
+            className="shrink-0 !px-0 w-8"
+            icon={<HugeiconsIcon icon={Camera01Icon} />}
+            aria-label="拍照上传"
+            title="拍照上传"
+            disabled={sending}
+            onClick={() => cameraInputRef.current?.click()}
+            data-testid="study-camera-add"
+          >
+            <span className="sr-only">拍照上传</span>
+          </GlassButton>
+        </div>
         <div className="flex items-end gap-3 px-1 pb-1 pt-1">
           <textarea
             ref={inputRef}
@@ -426,6 +810,7 @@ function StudyAssistant({
               canSend ? '问学习助手…' : '管理员尚未接入模型'
             }
             aria-label="问学习助手"
+            onPaste={onPaste}
             data-testid="study-assistant-input"
             rows={2}
             disabled={!canSend}
@@ -451,7 +836,7 @@ function StudyAssistant({
               icon={<HugeiconsIcon icon={ArrowUp02Icon} />}
               aria-label="发送"
               title="发送"
-              disabled={!canSend || !input.trim()}
+              disabled={!canSend || (!input.trim() && attachments.length === 0)}
               onClick={() => void send(input)}
               data-testid="study-assistant-send"
             >
@@ -460,6 +845,182 @@ function StudyAssistant({
           )}
         </div>
       </GlassCard>
+      {/* 附件的文件选择框（＋号）与拍照框：桌面和手机各一份实例，
+          各自的按钮点各自的框；同一个文件/同一张照片下次还能再选。 */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md"
+        aria-label="选择要上传的文件"
+        className="hidden"
+        data-testid="study-file-input"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          e.target.value = ''
+        }}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        aria-label="拍照上传"
+        className="hidden"
+        data-testid="study-camera-input"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          e.target.value = ''
+        }}
+      />
+
+      {/* 模型下拉面板：点输入卡片工具栏里的模型 pill 拉出，往上弹，
+          列服务端配好的模型；切模型只改全局选择，主聊天同步用。 */}
+      {modelPanelOpen && serverReady && modelId && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="关闭模型选择"
+            className="absolute inset-0 cursor-pointer"
+            onClick={() => setModelPanelOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-label="选择模型"
+            data-testid="study-model-panel"
+            className={panelPos ? 'absolute' : 'invisible absolute'}
+            style={
+              panelPos
+                ? {
+                    ...(panelPos.top !== undefined
+                      ? { top: panelPos.top }
+                      : { bottom: panelPos.bottom }),
+                    left: panelPos.left,
+                    width: panelPos.width,
+                    ...(panelPos.maxHeight
+                      ? { maxHeight: panelPos.maxHeight }
+                      : {}),
+                  }
+                : {
+                    bottom: 120,
+                    left: 8,
+                    width: 'min(26rem, calc(100vw - 2rem))',
+                  }
+            }
+          >
+            <GlassCard live className="flex max-h-[70vh] flex-col p-2">
+              <div className="nice-scroll min-h-0 overflow-y-auto">
+                <button
+                  type="button"
+                  aria-label="展开或收起模型列表"
+                  aria-expanded={listExpanded}
+                  onClick={() => setListExpanded((v) => !v)}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                  data-testid="study-model-current"
+                >
+                  <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                    <HugeiconsIcon icon={ZapIcon} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-neutral-900 dark:text-white">
+                    {selectedLabel}
+                  </span>
+                  <span className="shrink-0 rounded-lg bg-black/5 px-2 py-1 text-[13px] leading-4 text-neutral-600 dark:bg-white/10 dark:text-neutral-300">
+                    {STUDY_EFFORT_LABELS[effort]}
+                  </span>
+                  <span
+                    className={`flex shrink-0 text-neutral-400 transition-transform ${listExpanded ? 'rotate-90' : ''}`}
+                  >
+                    <HugeiconsIcon icon={ChevronRightIcon} />
+                  </span>
+                </button>
+
+                <div className="px-3 pb-1 pt-2">
+                  <div className="relative">
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute left-[10px] top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                    />
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute left-1/2 top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                    />
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute right-[10px] top-1/2 size-1 translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-400/80"
+                    />
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={1}
+                      value={EFFORT_LEVELS.indexOf(effort)}
+                      onChange={(e) => {
+                        const next = EFFORT_LEVELS[Number(e.target.value)]
+                        if (next) onEffortChange(next)
+                      }}
+                      aria-label="思考等级"
+                      className="effort-slider relative w-full"
+                      style={
+                        {
+                          '--effort-pct': `${(EFFORT_LEVELS.indexOf(effort) / 2) * 100}%`,
+                        } as CSSProperties
+                      }
+                    />
+                  </div>
+                  <div className="mt-1 flex justify-between">
+                    {EFFORT_LEVELS.map((lv) => (
+                      <button
+                        key={lv}
+                        type="button"
+                        aria-label={`思考等级${STUDY_EFFORT_LABELS[lv]}`}
+                        aria-pressed={effort === lv}
+                        onClick={() => onEffortChange(lv)}
+                        className={`text-[11px] leading-4 ${effort === lv ? 'font-medium text-neutral-900 dark:text-white' : 'text-neutral-500 dark:text-neutral-400'}`}
+                      >
+                        {STUDY_EFFORT_LABELS[lv]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {listExpanded && (
+                  <div className="mt-1 border-t border-black/5 pt-1 dark:border-white/10">
+                    {serverModels.map((m) => {
+                      const selected = m.id === modelId
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          data-testid="study-model-option"
+                          onClick={() => {
+                            onSelectModel(m.id)
+                            setModelPanelOpen(false)
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                        >
+                          <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
+                            {selected ? <HugeiconsIcon icon={CheckIcon} /> : null}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[15px] font-medium text-neutral-900 dark:text-white">
+                              {m.label}
+                            </span>
+                            <span className="mt-1.5 block">
+                              <StudyQuotaBar quota={quotaFor(m.model ?? m.id)} />
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </GlassCard>
+          </div>
+        </div>
+      )}
       {error && (
         <p className="text-center text-xs text-red-600 dark:text-red-400">{error}</p>
       )}
@@ -1898,14 +2459,41 @@ const STUDY_TABS: Array<{
   { id: 'plans', label: '计划', icon: Target01Icon, testId: 'study-tab-plans' },
 ]
 
+function isStudyTab(v: unknown): v is StudyTab {
+  return (
+    v === 'assistant' ||
+    v === 'cards' ||
+    v === 'quiz' ||
+    v === 'notes' ||
+    v === 'plans'
+  )
+}
+
 export function StudyPage({
   modelId,
   serverReady,
+  serverModels,
+  quotas,
+  effort,
+  onEffortChange,
+  onSelectModel,
 }: {
   modelId: string | null
   serverReady: boolean
+  serverModels: ServerModelInfo[]
+  quotas: QuotaInfo[]
+  effort: EffortLevel
+  onEffortChange: (lv: EffortLevel) => void
+  onSelectModel: (id: string) => void
 }) {
-  const [tab, setTab] = useState<StudyTab>('assistant')
+  // 刷新后回到刷新前那个子页签：tab 存 localStorage，加载时读回来恢复。
+  const [tab, setTab] = useState<StudyTab>(() => {
+    const raw = localStorage.getItem(STUDY_TAB_KEY)
+    return isStudyTab(raw) ? raw : 'assistant'
+  })
+  useEffect(() => {
+    localStorage.setItem(STUDY_TAB_KEY, tab)
+  }, [tab])
 
   return (
     <div className="nice-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6">
@@ -1935,7 +2523,15 @@ export function StudyPage({
           ))}
         </div>
         {tab === 'assistant' && (
-          <StudyAssistant modelId={modelId} serverReady={serverReady} />
+          <StudyAssistant
+            modelId={modelId}
+            serverReady={serverReady}
+            serverModels={serverModels}
+            quotas={quotas}
+            effort={effort}
+            onEffortChange={onEffortChange}
+            onSelectModel={onSelectModel}
+          />
         )}
         {tab === 'cards' && (
           <FlashCards modelId={modelId} serverReady={serverReady} />

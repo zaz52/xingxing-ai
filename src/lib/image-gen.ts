@@ -83,6 +83,8 @@ export type HistoryItem =
     }
 
 export const IMAGE_HISTORY_KEY = 'xingxing-ai:image-history:v1'
+/** 做图页画图 / 做卡片 mode：刷新后回到刷新前那个 mode。 */
+export const IMAGE_MODE_KEY = 'xingxing-ai:image-mode:v1'
 export const MAX_IMAGE_HISTORY = 20
 
 export function loadImageHistory(): HistoryItem[] {

@@ -55,6 +55,7 @@ import {
 } from '@/lib/chat'
 import {
   IMAGE_HISTORY_KEY,
+  IMAGE_MODE_KEY,
   MAX_IMAGE_HISTORY,
   idleImageGenTask,
   loadImageHistory,
@@ -94,6 +95,15 @@ const LS_MODE = 'xingxing-ai:mode:v1'
 const LS_DARK = 'xingxing-ai:dark:v1'
 const LS_VOICE = 'xingxing-ai:voice:v1'
 const LS_EFFORT = 'xingxing-ai:effort:v1'
+/** 当前视图：刷新后留住当前页面。 */
+const LS_VIEW = 'xingxing-ai:view:v1'
+/** 上次打开的对话：刷新后回到同一条对话。 */
+const LS_ACTIVE = 'xingxing-ai:active-session:v1'
+
+type View = 'chat' | 'image' | 'prompts' | 'study'
+function isView(v: unknown): v is View {
+  return v === 'chat' || v === 'image' || v === 'prompts' || v === 'study'
+}
 
 /** 思考等级三档文案：低/中/高 → 轻度/中度/深度。 */
 const EFFORT_LABELS: Record<EffortLevel, string> = {
@@ -181,9 +191,18 @@ function QuotaBar({
 
 export default function App() {
   const [sessions, setSessions] = useState<ChatSession[]>(loadSessions)
-  const [activeId, setActiveId] = useState<string | null>(
-    () => loadSessions()[0]?.id ?? null,
-  )
+  // 刷新后留在上次打开的对话：activeId 存 localStorage，存的 id 不在
+  // 了（被删了）才回落到第一条对话；新访客没有记录时也是第一条。
+  const [activeId, setActiveId] = useState<string | null>(() => {
+    const list = loadSessions()
+    const stored = localStorage.getItem(LS_ACTIVE)
+    if (stored && list.some((s) => s.id === stored)) return stored
+    return list[0]?.id ?? null
+  })
+  useEffect(() => {
+    if (activeId) localStorage.setItem(LS_ACTIVE, activeId)
+    else localStorage.removeItem(LS_ACTIVE)
+  }, [activeId])
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [selection, setSelection] = useState<Selection>(loadSelection)
   // 思考等级：低/中/高三档，默认中度；存 localStorage，换模型不重置。
@@ -205,7 +224,14 @@ export default function App() {
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   // 主内容区当前视图：聊天 / 做图 / 提示词 / 学习（侧边栏入口切换）。
-  const [view, setView] = useState<'chat' | 'image' | 'prompts' | 'study'>('chat')
+  // 刷新后留住当前页面：view 存 localStorage，加载时读回来恢复。
+  const [view, setView] = useState<View>(() => {
+    const raw = localStorage.getItem(LS_VIEW)
+    return isView(raw) ? raw : 'chat'
+  })
+  useEffect(() => {
+    localStorage.setItem(LS_VIEW, view)
+  }, [view])
   // 侧边栏“做图”点一次就加一：做图页内部的画图/做卡片 mode 状态
   // 在 ImagePage 里，view 已经是 image 时再点不会重挂载，必须靠这个
   // 信号把 mode 重置回画图页，否则在做卡片页点它没反应。
@@ -1226,6 +1252,10 @@ export default function App() {
         onClick={() => {
           stopSpeaking()
           setImageResetNonce((n) => n + 1)
+          // 点侧边栏“做图”永远回到画图页：ImagePage 挂载时从
+          // localStorage 读 mode，先把这里写成 draw，刷新恢复的
+          // 做卡片才不会把这次点击也带偏。
+          localStorage.setItem(IMAGE_MODE_KEY, 'draw')
           setView('image')
           setDrawerOpen(false)
         }}
@@ -1812,7 +1842,15 @@ export default function App() {
           ) : view === 'prompts' ? (
             <PromptPage onSendToChat={sendPromptToChat} />
           ) : view === 'study' ? (
-            <StudyPage modelId={effectiveSelection} serverReady={serverReady} />
+            <StudyPage
+              modelId={effectiveSelection}
+              serverReady={serverReady}
+              serverModels={serverModels}
+              quotas={quotas}
+              effort={effort}
+              onEffortChange={setEffort}
+              onSelectModel={setSelection}
+            />
           ) : (
             chatArea
           )}
@@ -1838,7 +1876,15 @@ export default function App() {
         ) : view === 'prompts' ? (
           <PromptPage onSendToChat={sendPromptToChat} />
         ) : view === 'study' ? (
-          <StudyPage modelId={effectiveSelection} serverReady={serverReady} />
+          <StudyPage
+            modelId={effectiveSelection}
+            serverReady={serverReady}
+            serverModels={serverModels}
+            quotas={quotas}
+            effort={effort}
+            onEffortChange={setEffort}
+            onSelectModel={setSelection}
+          />
         ) : (
           chatArea
         )}

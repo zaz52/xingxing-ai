@@ -56,6 +56,7 @@ import { uid } from '../lib/chat'
 import {
   ASPECTS,
   DEFAULT_REFERENCE_PROMPT,
+  IMAGE_MODE_KEY,
   MAX_IMAGE_HISTORY,
   QUALITIES,
   type Aspect,
@@ -123,10 +124,25 @@ export function ImagePage({
   onRemoveImageHistory: (id: string) => void
   onShowHistoryGenerated: (item: Extract<HistoryItem, { kind: 'generated' }>) => void
 }) {
-  const [mode, setMode] = useState<'draw' | 'card'>('draw')
+  // 画图 / 做卡片 mode 存 localStorage：刷新后回到刷新前那个 mode。
+  // 侧边栏“做图”点一次的 resetNonce 信号照旧：只认 nonce 变没变——
+  // 挂载时 nonce 和 ref 里记的初始值相等，不重置（否则刷新恢复的
+  // 做卡片会被 mount effect 立刻顶回画图）；之后 nonce 再变（用户
+  // 又点了侧边栏“做图”）才重置回画图。用值比较不用布尔首跑标记，
+  // StrictMode 下 effect 跑两遍也不会误触发。
+  const [mode, setMode] = useState<'draw' | 'card'>(() => {
+    const raw = localStorage.getItem(IMAGE_MODE_KEY)
+    return raw === 'card' ? 'card' : 'draw'
+  })
+  const lastModeNonceRef = useRef(resetNonce)
   useEffect(() => {
+    if (lastModeNonceRef.current === resetNonce) return
+    lastModeNonceRef.current = resetNonce
     setMode('draw')
   }, [resetNonce])
+  useEffect(() => {
+    localStorage.setItem(IMAGE_MODE_KEY, mode)
+  }, [mode])
 
   // ---------- 画图 ----------
   const [prompt, setPrompt] = useState('')
@@ -641,6 +657,7 @@ export function ImagePage({
             icon={<HugeiconsIcon icon={AiImage01Icon} />}
             iconPosition="start"
             aria-pressed={mode === 'draw'}
+            data-testid="image-mode-draw"
             onClick={() => setMode('draw')}
           >
             画图
@@ -652,6 +669,7 @@ export function ImagePage({
             icon={<HugeiconsIcon icon={SparklesIcon} />}
             iconPosition="start"
             aria-pressed={mode === 'card'}
+            data-testid="image-mode-card"
             onClick={() => setMode('card')}
           >
             做卡片
