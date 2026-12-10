@@ -746,11 +746,16 @@ export default function App() {
     }) as HTMLElement | undefined
     if (!btn) return null
     const rect = btn.getBoundingClientRect()
-    const width = Math.min(416, window.innerWidth - 16)
-    const left = Math.max(
-      8,
-      Math.min(rect.left, window.innerWidth - width - 8),
-    )
+    let width = Math.min(416, window.innerWidth - 16)
+    let left = Math.max(8, rect.left)
+    // 右缘出屏时优先收窄面板宽度、左缘仍贴触发器；旧写法是左移面板
+    // 保宽度，窄屏上（手机）面板左缘被夹到 8px、比触发器左偏 17px，
+    // 看着就是歪的。触发器本身贴右缘、实在收无可收时才左移保宽度。
+    if (left + width > window.innerWidth - 8) {
+      const shrunk = window.innerWidth - left - 8
+      if (shrunk >= 280) width = shrunk
+      else left = Math.max(8, window.innerWidth - width - 8)
+    }
     const above = rect.top - 16
     const below = window.innerHeight - rect.bottom - 16
     // 上方空间够就往上弹（面板底边贴在触发器顶边上方 8px）；上方太窄
