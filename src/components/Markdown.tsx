@@ -88,9 +88,30 @@ const components: Components = {
   ),
 }
 
-export function Markdown({ content }: { content: string }) {
+/**
+ * 渲染消息里的 Markdown（加粗、斜体、列表、标题、链接、行内代码、代码块、表格）。
+ * react-markdown 把内容解析成 AST 再生成 React 元素，不用 innerHTML，
+ * 模型返回的 HTML 标签不会被当成 HTML 执行，防 XSS。
+ * 链接新窗口打开，加 rel="noopener noreferrer"。
+ * 外层带 select-text：消息文字必须能选中复制。
+ * compact：主聊天消息区的紧凑排版（Muse 风格：15px、行高 1.7、块间 12px）；
+ * 不传时保持原来的 leading-7 排版（学习助手等页沿用）。
+ */
+export function Markdown({
+  content,
+  compact = false,
+}: {
+  content: string
+  compact?: boolean
+}) {
   return (
-    <div className="select-text break-words text-[15px] leading-7">
+    <div
+      className={
+        compact
+          ? 'select-text break-words space-y-3 text-[15px] leading-[1.7]'
+          : 'select-text break-words text-[15px] leading-7'
+      }
+    >
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>

@@ -1439,14 +1439,11 @@ export default function App() {
             </h1>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
             {messages.map((m) =>
               m.role === 'user' ? (
                 <div key={m.id} className="flex justify-end">
-                  <GlassCard
-                    material="tinted"
-                    className="max-w-[85%] bg-violet-600 px-4 py-3 text-white"
-                  >
+                  <div className="max-w-[80%] rounded-2xl bg-violet-600 px-3.5 py-2.5 text-white">
                     {m.images && m.images.length > 0 && (
                       <span className="mb-2 flex flex-wrap gap-2">
                         {m.images.map((img) => (
@@ -1472,26 +1469,26 @@ export default function App() {
                       </span>
                     )}
                     {m.content !== '' && (
-                      <Markdown content={m.content} />
+                      <Markdown content={m.content} compact />
                     )}
-                  </GlassCard>
+                  </div>
                 </div>
               ) : (
-                <div key={m.id} className="flex gap-2">
-                  <span className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-violet-600/15 text-violet-700 dark:bg-white/15 dark:text-violet-200">
+                <div key={m.id} className="flex gap-3">
+                  <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-violet-600/15 text-violet-700 dark:bg-white/15 dark:text-violet-200">
                     <HugeiconsIcon icon={SparklesIcon} />
                   </span>
-                  <div className="min-w-0 flex-1 rounded-2xl bg-white/55 px-4 py-3 dark:bg-black/30">
+                  <div className="min-w-0 flex-1">
                     {m.content !== '' ? (
-                      <Markdown content={m.content} />
+                      <Markdown content={m.content} compact />
                     ) : (
-                      <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-neutral-800 dark:text-neutral-100">
+                      <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.7] text-neutral-800 dark:text-neutral-100">
                         {sending ? '正在思考…' : ''}
                       </p>
                     )}
                     {m.content !== '' &&
                       !(sending && m.id === messages[messages.length - 1]?.id) && (
-                        <div className="mt-1 flex justify-end">
+                        <div className="mt-1 flex">
                           <button
                             type="button"
                             aria-label="复制这条回答"
