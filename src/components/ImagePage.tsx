@@ -8,11 +8,13 @@
  *    导出 PNG。卡片模板按用途分：小红书图文 / 公众号封面 / 文字卡片。
  * 生成的图和卡片都进同一份历史（localStorage，最多 20 条）。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AiImage01Icon,
   Cancel01Icon,
+  CheckIcon,
+  ChevronDownIcon,
   Copy01Icon,
   Delete02Icon,
   Download02Icon,
@@ -48,6 +50,8 @@ import {
 import { downloadCardPng, downloadDataUrl } from '../lib/card-export'
 import { generateServerImage, uid } from '../lib/chat'
 import { CardRender } from './CardRender'
+import { GlassButton } from './liquid-glass/glass-button'
+import { GlassCard } from './liquid-glass/glass-card'
 
 type HistoryItem =
   | { id: string; kind: 'generated'; prompt: string; dataUrl: string; createdAt: number }
@@ -163,11 +167,58 @@ export function ImagePage({
   const [drawCat, setDrawCat] = useState<string>('all')
   const [drawQuery, setDrawQuery] = useState('')
   const [size, setSize] = useState<string>('1*1')
+  // 尺寸下拉菜单（Gemini 做法）：尺寸选单收进作图框里，提示词输入框下方、
+  // 生成按钮同一行一个紧凑下拉按钮，点开才展开 11 个尺寸；
+  // 不再是输入卡外面一整行尺寸按钮。
+  const [sizeMenuOpen, setSizeMenuOpen] = useState(false)
+  const [sizeMenuPos, setSizeMenuPos] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+    width: number
+    maxHeight?: number
+  } | null>(null)
   const [generating, setGenerating] = useState(false)
   const [resultUrl, setResultUrl] = useState<string | null>(null)
   const [genError, setGenError] = useState('')
   const [genModel, setGenModel] = useState('')
   const abortRef = useRef<AbortController | null>(null)
+
+  // 尺寸菜单：打开前先量触发器的位置（复用 App.tsx 模型 pill 的做法），
+  // 菜单贴着触发器弹：下方空间够就往下弹，不够往上弹；量好位置之前不显示。
+  // 桌面和手机两套布局同时在 DOM 里，只量可见的那个触发器。
+  function visibleSizeTrigger() {
+    return Array.from(
+      document.querySelectorAll('button[data-testid="image-size-trigger"]'),
+    ).find((b) => {
+      const r = (b as HTMLElement).getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }) as HTMLElement | undefined
+  }
+
+  function measureSizeMenu() {
+    const btn = visibleSizeTrigger()
+    if (!btn) return null
+    const rect = btn.getBoundingClientRect()
+    const width = Math.min(220, window.innerWidth - 16)
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const above = rect.top - 16
+    const below = window.innerHeight - rect.bottom - 16
+    // 11 项每项约 40px，空间够就一次全展开，不够才限高内滚。
+    const want = IMAGE_SIZES.length * 40 + 16
+    if (below >= want || below >= above) {
+      return { top: rect.bottom + 8, left, width, maxHeight: Math.max(120, Math.min(want, below)) }
+    }
+    return { bottom: window.innerHeight - rect.top + 8, left, width, maxHeight: Math.max(120, Math.min(want, above)) }
+  }
+
+  function toggleSizeMenu() {
+    if (!sizeMenuOpen) {
+      const pos = measureSizeMenu()
+      if (pos) setSizeMenuPos(pos)
+    }
+    setSizeMenuOpen((v) => !v)
+  }
 
   const drawTemplates = useMemo(() => {
     const q = drawQuery.trim()
@@ -216,6 +267,45 @@ export function ImagePage({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [detail])
+
+  // 尺寸菜单开着时：Esc 关。窗口变化或页面滚动时跟随触发器重算位置
+  // （菜单是 fixed 定位，不跟页面一起滚）；触发器滚出视口时关掉。
+  useEffect(() => {
+    if (!sizeMenuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSizeMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [sizeMenuOpen])
+
+  useLayoutEffect(() => {
+    if (!sizeMenuOpen) {
+      setSizeMenuPos(null)
+      return
+    }
+    const update = () => {
+      const btn = visibleSizeTrigger()
+      if (!btn) {
+        setSizeMenuOpen(false)
+        return
+      }
+      const rect = btn.getBoundingClientRect()
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setSizeMenuOpen(false)
+        return
+      }
+      const pos = measureSizeMenu()
+      if (pos) setSizeMenuPos(pos)
+    }
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [sizeMenuOpen])
 
   useEffect(() => {
     return () => {
@@ -464,11 +554,14 @@ export function ImagePage({
 
   const inputCls =
     'w-full rounded-xl border border-black/10 bg-white/70 px-3 py-2 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:border-white/10 dark:bg-white/10 dark:text-white'
+  // 玻璃 pill：与站内 GlassButton clear/tinted 同一套视觉（边框 + 半透
+  // 明底 + 毛玻璃），给批量渲染的小标签用——分类/风格/主题标签一页几十个，
+  // 每个都挂整块 GlassLayer（一个 canvas）太重；大按钮直接用 GlassButton。
   const chipCls = (active: boolean) =>
-    `shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-xs ${
+    `shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-xs ${
       active
-        ? 'bg-violet-600 font-medium text-white'
-        : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200 dark:hover:bg-white/15'
+        ? 'border-violet-600 bg-violet-600 font-medium text-white shadow-sm'
+        : 'border-black/10 bg-white/60 text-neutral-700 shadow-sm backdrop-blur-md hover:bg-white/80 dark:border-white/15 dark:bg-white/10 dark:text-neutral-200 dark:hover:bg-white/15'
     }`
 
   return (
@@ -480,30 +573,28 @@ export function ImagePage({
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 pb-10">
         {/* 模式切换 */}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <GlassButton
+            size="md"
+            material={mode === 'draw' ? 'tinted' : 'clear'}
+            className={mode === 'draw' ? 'bg-violet-600 text-white' : ''}
+            icon={<HugeiconsIcon icon={AiImage01Icon} />}
+            iconPosition="start"
+            aria-pressed={mode === 'draw'}
             onClick={() => setMode('draw')}
-            className={`flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-sm font-medium ${
-              mode === 'draw'
-                ? 'bg-violet-600 text-white'
-                : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200'
-            }`}
           >
-            <HugeiconsIcon icon={AiImage01Icon} size={18} />
             画图
-          </button>
-          <button
-            type="button"
+          </GlassButton>
+          <GlassButton
+            size="md"
+            material={mode === 'card' ? 'tinted' : 'clear'}
+            className={mode === 'card' ? 'bg-violet-600 text-white' : ''}
+            icon={<HugeiconsIcon icon={SparklesIcon} />}
+            iconPosition="start"
+            aria-pressed={mode === 'card'}
             onClick={() => setMode('card')}
-            className={`flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-sm font-medium ${
-              mode === 'card'
-                ? 'bg-violet-600 text-white'
-                : 'bg-black/5 text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200'
-            }`}
           >
-            <HugeiconsIcon icon={SparklesIcon} size={18} />
             做卡片
-          </button>
+          </GlassButton>
         </div>
 
         {mode === 'draw' ? (
@@ -525,33 +616,99 @@ export function ImagePage({
                   </button>
                 ))}
               </div>
-              <div className="flex flex-col gap-2">
-                <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">尺寸</span>
-                <div className="flex gap-2 overflow-x-auto pb-1" data-testid="image-size-picker">
-                  {IMAGE_SIZES.map((s) => (
-                    <button key={s} type="button" className={chipCls(size === s)} onClick={() => setSize(s)}>
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </div>
               <p className="text-xs leading-5 text-neutral-500 dark:text-neutral-400">
                 用 agnes-image-2.5-flash 真生图；出图一般要几十秒，请稍等。
               </p>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={generate}
-                  disabled={generating || !prompt.trim()}
-                  className="flex cursor-pointer items-center gap-2 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
+              <div className="flex flex-wrap items-center gap-2">
+                <GlassButton
+                  size="sm"
+                  className="min-w-0 !px-3"
+                  aria-label="选择尺寸"
+                  aria-expanded={sizeMenuOpen}
+                  aria-haspopup="menu"
+                  icon={<HugeiconsIcon icon={ChevronDownIcon} />}
+                  iconPosition="end"
+                  onClick={toggleSizeMenu}
+                  data-testid="image-size-trigger"
                 >
-                  <HugeiconsIcon icon={SparklesIcon} size={18} />
+                  <span className="min-w-0 truncate">{size}</span>
+                </GlassButton>
+                <GlassButton
+                  size="md"
+                  material="tinted"
+                  className="bg-violet-600 text-white"
+                  icon={<HugeiconsIcon icon={SparklesIcon} />}
+                  iconPosition="start"
+                  disabled={generating || !prompt.trim()}
+                  onClick={() => void generate()}
+                >
                   {generating ? '正在出图…' : '生成图片'}
-                </button>
+                </GlassButton>
                 {generating && genModel && <span className="text-xs text-neutral-500 dark:text-neutral-400">用 {genModel} 出图中…</span>}
               </div>
               {genError && <p className="text-sm text-red-600 dark:text-red-400">{genError}</p>}
             </div>
+
+            {/* 尺寸下拉菜单：fixed 定位贴着触发器弹，点外面 / Esc 关 */}
+            {sizeMenuOpen && (
+              <div className="fixed inset-0 z-50">
+                <button
+                  type="button"
+                  aria-label="关闭尺寸选择"
+                  className="absolute inset-0 cursor-pointer"
+                  onClick={() => setSizeMenuOpen(false)}
+                />
+                <div
+                  role="menu"
+                  aria-label="选择尺寸"
+                  data-testid="image-size-menu"
+                  className={sizeMenuPos ? 'absolute' : 'invisible absolute'}
+                  style={
+                    sizeMenuPos
+                      ? {
+                          ...(sizeMenuPos.top !== undefined
+                            ? { top: sizeMenuPos.top }
+                            : { bottom: sizeMenuPos.bottom }),
+                          left: sizeMenuPos.left,
+                          width: sizeMenuPos.width,
+                        }
+                      : { bottom: 120, left: 8, width: 220 }
+                  }
+                >
+                  {/* 玻璃卡片同模型面板的做法：外层卡片不滚、内层滚，
+                      玻璃画布永远盖满整张卡，不会底部透底。 */}
+                  <GlassCard
+                    live
+                    className="flex min-h-0 flex-col p-1.5"
+                    style={sizeMenuPos?.maxHeight ? { maxHeight: sizeMenuPos.maxHeight } : undefined}
+                  >
+                    <div className="nice-scroll min-h-0 overflow-y-auto">
+                      {IMAGE_SIZES.map((s) => {
+                        const selected = s === size
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setSize(s)
+                              setSizeMenuOpen(false)
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-sm outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+                          >
+                            <span className="flex w-5 shrink-0 justify-center text-violet-600 dark:text-violet-300">
+                              {selected ? <HugeiconsIcon icon={CheckIcon} size={16} /> : null}
+                            </span>
+                            <span className="flex-1 font-medium text-neutral-900 dark:text-white">{s}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </GlassCard>
+                </div>
+              </div>
+            )}
 
             {/* 生成结果 */}
             {(generating || resultUrl) && (
@@ -570,26 +727,28 @@ export function ImagePage({
                       className="max-h-96 w-full rounded-xl bg-white object-contain"
                     />
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
+                      <GlassButton
+                        size="md"
+                        material="tinted"
+                        className="bg-violet-600 text-white"
+                        icon={<HugeiconsIcon icon={Download02Icon} />}
+                        iconPosition="start"
                         onClick={() => void downloadResult()}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
                       >
-                        <HugeiconsIcon icon={Download02Icon} size={16} />
                         下载图片
-                      </button>
-                      <button
-                        type="button"
+                      </GlassButton>
+                      <GlassButton
+                        size="md"
+                        icon={<HugeiconsIcon icon={SparklesIcon} />}
+                        iconPosition="start"
+                        disabled={generating}
                         onClick={() => {
                           setResultUrl(null)
                           void generate()
                         }}
-                        disabled={generating}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-black/10 disabled:opacity-50 dark:bg-white/10 dark:text-neutral-200"
                       >
-                        <HugeiconsIcon icon={SparklesIcon} size={16} />
                         再画一张
-                      </button>
+                      </GlassButton>
                     </div>
                   </>
                 )}
@@ -822,25 +981,26 @@ export function ImagePage({
                           className={inputCls}
                         />
                       </div>
-                      <button
-                        type="button"
+                      <GlassButton
+                        size="sm"
+                        className="shrink-0 !px-0 w-8 hover:text-red-500 dark:hover:text-red-400"
+                        icon={<HugeiconsIcon icon={Delete02Icon} />}
                         aria-label={`删除第 ${i + 1} 条`}
-                        onClick={() => removeItem(i)}
                         disabled={cardValues.items.length <= (cardTemplate.items?.min ?? 0)}
-                        className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-400 hover:bg-black/10 hover:text-red-500 disabled:opacity-30 dark:hover:bg-white/10"
+                        onClick={() => removeItem(i)}
                       >
-                        <HugeiconsIcon icon={Delete02Icon} />
-                      </button>
+                        <span className="sr-only">删除</span>
+                      </GlassButton>
                     </div>
                   ))}
-                  <button
-                    type="button"
-                    onClick={addItem}
+                  <GlassButton
+                    size="sm"
+                    className="w-fit"
                     disabled={cardValues.items.length >= (cardTemplate.items?.max ?? 99)}
-                    className="w-fit cursor-pointer rounded-full bg-black/5 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-black/10 disabled:opacity-40 dark:bg-white/10 dark:text-neutral-200"
+                    onClick={addItem}
                   >
                     + 加一条
-                  </button>
+                  </GlassButton>
                 </div>
               )}
               <div className="flex flex-col gap-2">
@@ -851,10 +1011,10 @@ export function ImagePage({
                       key={th.id}
                       type="button"
                       onClick={() => setThemeId(th.id)}
-                      className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs ${
+                      className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm backdrop-blur-md ${
                         th.id === cardTheme.id
                           ? 'border-violet-600 bg-violet-600/10 font-medium text-neutral-900 dark:text-white'
-                          : 'border-black/10 text-neutral-600 hover:bg-black/5 dark:border-white/10 dark:text-neutral-300'
+                          : 'border-black/10 bg-white/60 text-neutral-600 hover:bg-white/80 dark:border-white/15 dark:bg-white/10 dark:text-neutral-300 dark:hover:bg-white/15'
                       }`}
                     >
                       <span
@@ -883,15 +1043,17 @@ export function ImagePage({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={downloadCard}
+                <GlassButton
+                  size="md"
+                  material="tinted"
+                  className="bg-violet-600 text-white"
+                  icon={<HugeiconsIcon icon={Download02Icon} />}
+                  iconPosition="start"
                   disabled={cardDownloading}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50"
+                  onClick={downloadCard}
                 >
-                  <HugeiconsIcon icon={Download02Icon} size={16} />
                   {cardDownloading ? '导出中…' : cardTemplate.size === 'pair' ? '下载封面对（两张 PNG）' : '下载 PNG'}
-                </button>
+                </GlassButton>
               </div>
               {cardError && <p className="text-sm text-red-600 dark:text-red-400">{cardError}</p>}
             </div>
@@ -925,8 +1087,8 @@ export function ImagePage({
                       {item.kind === 'generated' ? '画图' : '做卡片'} · {fmtTime(item.createdAt)}
                     </p>
                   </div>
-                  <button
-                    type="button"
+                  <GlassButton
+                    size="sm"
                     onClick={() => {
                       if (item.kind === 'generated') {
                         setMode('draw')
@@ -936,18 +1098,18 @@ export function ImagePage({
                         restoreCardHistory(item)
                       }
                     }}
-                    className="shrink-0 cursor-pointer rounded-full bg-black/5 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
                   >
                     打开
-                  </button>
-                  <button
-                    type="button"
+                  </GlassButton>
+                  <GlassButton
+                    size="sm"
+                    className="!px-0 w-8 hover:text-red-500 dark:hover:text-red-400"
+                    icon={<HugeiconsIcon icon={Delete02Icon} />}
                     aria-label="删除这条历史"
                     onClick={() => removeHistory(item.id)}
-                    className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-400 hover:bg-black/10 hover:text-red-500 dark:hover:bg-white/10"
                   >
-                    <HugeiconsIcon icon={Delete02Icon} />
-                  </button>
+                    <span className="sr-only">删除</span>
+                  </GlassButton>
                 </li>
               ))}
             </ul>
@@ -970,15 +1132,16 @@ export function ImagePage({
               <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-neutral-900 dark:text-white">
                 {detail.title}
               </h3>
-              <button
-                type="button"
-                onClick={closeDetail}
+              <GlassButton
+                size="sm"
+                className="!px-0 w-8"
+                icon={<HugeiconsIcon icon={Cancel01Icon} />}
                 aria-label="关闭"
                 data-testid="detail-close"
-                className="shrink-0 cursor-pointer rounded-full p-2 text-neutral-500 hover:bg-black/10 dark:text-neutral-300 dark:hover:bg-white/10"
+                onClick={closeDetail}
               >
-                <HugeiconsIcon icon={Cancel01Icon} size={20} />
-              </button>
+                <span className="sr-only">关闭</span>
+              </GlassButton>
             </div>
             <div className="nice-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3">
               {detailImgFailed ? (
@@ -1007,23 +1170,24 @@ export function ImagePage({
                 来源：awesome-gpt-image-2
               </p>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={useDetailPrompt}
+                <GlassButton
+                  size="md"
+                  material="tinted"
+                  className="min-w-0 flex-1 !shrink bg-violet-600 text-white"
                   data-testid="detail-use"
-                  className="flex-1 cursor-pointer rounded-full bg-violet-600 px-4 py-2.5 text-sm font-medium text-white"
+                  onClick={useDetailPrompt}
                 >
                   用这个提示词
-                </button>
-                <button
-                  type="button"
-                  onClick={copyDetailPrompt}
+                </GlassButton>
+                <GlassButton
+                  size="md"
+                  icon={<HugeiconsIcon icon={Copy01Icon} />}
+                  iconPosition="start"
                   data-testid="detail-copy"
-                  className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black/5 px-4 py-2.5 text-sm font-medium text-neutral-700 hover:bg-black/10 dark:bg-white/10 dark:text-neutral-200"
+                  onClick={copyDetailPrompt}
                 >
-                  <HugeiconsIcon icon={Copy01Icon} size={16} />
                   {detailCopied ? '已复制' : '复制提示词'}
-                </button>
+                </GlassButton>
               </div>
             </div>
           </div>
