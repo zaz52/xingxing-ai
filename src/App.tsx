@@ -15,6 +15,7 @@ import {
   Download02Icon,
   Edit02Icon,
   Globe02Icon,
+  GraduationCapIcon,
   Menu01Icon,
   Mic01Icon,
   PlusSignIcon,
@@ -40,6 +41,7 @@ import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { Markdown } from '@/components/Markdown'
 import { ImagePage } from '@/components/ImagePage'
 import { PromptPage } from '@/components/PromptPage'
+import { StudyPage } from '@/components/StudyPage'
 import {
   EFFORT_LEVELS,
   NotConfiguredError,
@@ -202,8 +204,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  // 主内容区当前视图：聊天 / 做图 / 提示词（侧边栏入口切换）。
-  const [view, setView] = useState<'chat' | 'image' | 'prompts'>('chat')
+  // 主内容区当前视图：聊天 / 做图 / 提示词 / 学习（侧边栏入口切换）。
+  const [view, setView] = useState<'chat' | 'image' | 'prompts' | 'study'>('chat')
   // 侧边栏“做图”点一次就加一：做图页内部的画图/做卡片 mode 状态
   // 在 ImagePage 里，view 已经是 image 时再点不会重挂载，必须靠这个
   // 信号把 mode 重置回画图页，否则在做卡片页点它没反应。
@@ -1258,6 +1260,24 @@ export default function App() {
         </span>
         提示词
       </button>
+      <button
+        type="button"
+        className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left text-sm font-medium outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10 ${
+          view === 'study'
+            ? 'bg-violet-600/15 text-neutral-900 dark:bg-white/15 dark:text-white'
+            : 'text-neutral-900 dark:text-white'
+        }`}
+        onClick={() => {
+          stopSpeaking()
+          setView('study')
+          setDrawerOpen(false)
+        }}
+      >
+        <span className="flex shrink-0 text-neutral-700 dark:text-neutral-200">
+          <HugeiconsIcon icon={GraduationCapIcon} />
+        </span>
+        学习
+      </button>
 
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400">
@@ -1791,6 +1811,8 @@ export default function App() {
             />
           ) : view === 'prompts' ? (
             <PromptPage onSendToChat={sendPromptToChat} />
+          ) : view === 'study' ? (
+            <StudyPage modelId={effectiveSelection} serverReady={serverReady} />
           ) : (
             chatArea
           )}
@@ -1815,6 +1837,8 @@ export default function App() {
           />
         ) : view === 'prompts' ? (
           <PromptPage onSendToChat={sendPromptToChat} />
+        ) : view === 'study' ? (
+          <StudyPage modelId={effectiveSelection} serverReady={serverReady} />
         ) : (
           chatArea
         )}
