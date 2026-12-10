@@ -10,8 +10,9 @@
  *   size：提供方 11 种写法之一（默认 '1*1'）：
  *     1*1、9*16、16*9、2K、2048*2048、2048*1080、1920*1080、4K、
  *     4096*4096、3840*2160、2160*3840。
- *   image：图生图参考图（URL 或 base64 data URL，单个或数组），
- *     这次前端不发，服务端先透传预留。
+ *   image：图生图参考图（base64 data URL，单张）。画图页上传参考图
+ *     后先按站内图片管线压缩（最长边 1568px、JPEG 0.85）再发；
+ *     提示词为空但有参考图时允许生成，默认按参考图改图。
  *   成功：{ ok: true, imageUrl, model, size }，imageUrl 是
  *     上游 data[0].url（远程地址）或 data[0].b64_json 转成的 data URL，
  *     前端直接当 <img src> 显示。
@@ -104,6 +105,9 @@ function readModels(env: Env): ServerModel[] {
 
 /** 生图模型：用户在喜鹊里加的提供方模型（见页首注释）。 */
 const IMAGE_MODEL_HINT = 'agnes-image-2.5-flash'
+
+/** 提示词为空但有参考图时发给上游的默认提示词（按参考图改图）。 */
+const DEFAULT_IMAGE_PROMPT = '根据参考图重新生成这张图'
 
 /** 提供方 11 种尺寸写法（见页首注释），默认 1*1。 */
 const IMAGE_SIZES = [
@@ -312,16 +316,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return json({ ok: false, error: '请求体格式不对' }, 400)
   }
   const req = body as Record<string, unknown>
-  const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
-  if (!prompt) {
-    return json({ ok: false, error: '请先写一段生图描述' }, 400)
-  }
-  if (prompt.length > PROMPT_MAX_CHARS) {
-    return json(
-      { ok: false, error: `描述太长了，最多 ${PROMPT_MAX_CHARS} 字` },
-      400,
-    )
-  }
+  const promptRaw = typeof req.prompt === 'string' ? req.prompt.trim() : ''
   const size =
     typeof req.size === 'string' && (IMAGE_SIZES as readonly string[]).includes(req.size)
       ? req.size
@@ -330,6 +325,18 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   if (req.image !== undefined && image === null) {
     return json({ ok: false, error: '参考图格式不对' }, 400)
   }
+  // 提示词和参考图至少要有一个：都没给就报 400；只给了参考图时
+  // 用默认提示词按参考图改图，不拦。
+  if (!promptRaw && image === null) {
+    return json({ ok: false, error: '请先写一段生图描述或上传参考图' }, 400)
+  }
+  if (promptRaw.length > PROMPT_MAX_CHARS) {
+    return json(
+      { ok: false, error: `描述太长了，最多 ${PROMPT_MAX_CHARS} 字` },
+      400,
+    )
+  }
+  const prompt = promptRaw || DEFAULT_IMAGE_PROMPT
 
   // 客户端的取消信号一路传给上游：用户点取消或断开时，
   // 模型查找和生图调用都尽量跟着停，不空跑。

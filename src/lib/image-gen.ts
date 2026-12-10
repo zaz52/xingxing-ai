@@ -7,7 +7,8 @@
  * 尺寸与清晰度的映射也放这里，App（发请求）和 ImagePage（选单）共用。
  */
 
-/** 尺寸选单：3 个比例。 */
+/** 提示词为空但有参考图时发给服务端的默认提示词（按参考图改图）。 */
+export const DEFAULT_REFERENCE_PROMPT = '根据参考图重新生成这张图'
 export const ASPECTS = ['1:1', '9:16', '16:9'] as const
 export type Aspect = (typeof ASPECTS)[number]
 /** 清晰度选单：3 档。 */
@@ -44,6 +45,9 @@ export type ImageGenTask = {
   quality: Quality
   /** 发给 /api/image 的 size（提供方 11 种写法之一）。 */
   size: string
+  /** 这次生成用的参考图（压缩后的 base64 data URL）；没有参考图时为 null。
+   *  存在任务里：切视图后台跑时不丢，回来能看到、再画一张沿用同一张。 */
+  referenceImage: string | null
   imageUrl: string | null
   /** 出图的模型（短名）；生成中显示“用 X 出图中…” */
   model: string
@@ -57,6 +61,7 @@ export const idleImageGenTask: ImageGenTask = {
   aspect: '1:1',
   quality: '标准',
   size: '1*1',
+  referenceImage: null,
   imageUrl: null,
   model: '',
   error: '',

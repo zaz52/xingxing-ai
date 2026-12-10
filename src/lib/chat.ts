@@ -271,11 +271,15 @@ export async function generateServerImage(
   prompt: string,
   size: string,
   signal: AbortSignal,
+  /** 图生图参考图（压缩后的 base64 data URL）；没有时不发 image 字段。 */
+  image?: string,
 ): Promise<ImageGenResult> {
+  const body: Record<string, unknown> = { prompt, size }
+  if (image) body.image = image
   const res = await fetch('/api/image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt, size }),
+    body: JSON.stringify(body),
     signal,
   })
   const data = (await res.json().catch(() => null)) as {

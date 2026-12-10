@@ -237,10 +237,18 @@ export default function App() {
     setImageHistory((prev) => prev.filter((x) => x.id !== id))
   }
 
-  /** 开始一次生图：请求挂在 App 级，ImagePage 卸载了也不停。 */
-  async function startImageGeneration(prompt: string, aspect: Aspect, quality: Quality) {
+  /** 开始一次生图：请求挂在 App 级，ImagePage 卸载了也不停。
+   *  参考图（压缩后的 data URL）存在任务里：后台跑时不丢，回来能
+   *  看到、再画一张沿用同一张。 */
+  async function startImageGeneration(
+    prompt: string,
+    aspect: Aspect,
+    quality: Quality,
+    referenceImage?: string | null,
+  ) {
     if (genTask.phase === 'generating') return
     const size = resolveImageSize(aspect, quality)
+    const ref = referenceImage ?? null
     const ctrl = new AbortController()
     genAbortRef.current = ctrl
     setGenTask({
@@ -249,6 +257,7 @@ export default function App() {
       aspect,
       quality,
       size,
+      referenceImage: ref,
       imageUrl: null,
       model: 'agnes-image-2.5-flash',
       error: '',
@@ -257,13 +266,14 @@ export default function App() {
     // 服务端最长等 150 秒；这里 180 秒兜底，避免请求无限挂着。
     const timer = window.setTimeout(() => ctrl.abort(), 180_000)
     try {
-      const r = await generateServerImage(prompt, size, ctrl.signal)
+      const r = await generateServerImage(prompt, size, ctrl.signal, ref ?? undefined)
       setGenTask({
         phase: 'done',
         prompt,
         aspect,
         quality,
         size,
+        referenceImage: ref,
         imageUrl: r.imageUrl,
         model: shortImageModel(r.model) || 'agnes-image-2.5-flash',
         error: '',
@@ -281,6 +291,7 @@ export default function App() {
           aspect,
           quality,
           size,
+          referenceImage: ref,
           imageUrl: null,
           model: '',
           error: e instanceof Error ? e.message : '生成失败',
@@ -299,7 +310,8 @@ export default function App() {
     genAbortRef.current?.abort()
   }
 
-  /** 历史里点“打开”一条已生成的图：回到画图页直接看这张图。 */
+  /** 历史里点“打开”一条已生成的图：回到画图页直接看这张图。
+   *  历史只存了结果图，没存参考图，所以打开时参考图为空。 */
   function showHistoryGenerated(item: Extract<HistoryItem, { kind: 'generated' }>) {
     setGenTask({
       phase: 'done',
@@ -307,6 +319,7 @@ export default function App() {
       aspect: '1:1',
       quality: '标准',
       size: '1*1',
+      referenceImage: null,
       imageUrl: item.dataUrl,
       model: '',
       error: '',
@@ -1768,8 +1781,8 @@ export default function App() {
               resetNonce={imageResetNonce}
               genTask={genTask}
               imageHistory={imageHistory}
-              onStartImageGeneration={(prompt, aspect, quality) =>
-                void startImageGeneration(prompt, aspect, quality)
+              onStartImageGeneration={(prompt, aspect, quality, referenceImage) =>
+                void startImageGeneration(prompt, aspect, quality, referenceImage)
               }
               onCancelImageGeneration={cancelImageGeneration}
               onPushImageHistory={pushImageHistory}
@@ -1792,8 +1805,8 @@ export default function App() {
             resetNonce={imageResetNonce}
             genTask={genTask}
             imageHistory={imageHistory}
-            onStartImageGeneration={(prompt, aspect, quality) =>
-              void startImageGeneration(prompt, aspect, quality)
+            onStartImageGeneration={(prompt, aspect, quality, referenceImage) =>
+              void startImageGeneration(prompt, aspect, quality, referenceImage)
             }
             onCancelImageGeneration={cancelImageGeneration}
             onPushImageHistory={pushImageHistory}

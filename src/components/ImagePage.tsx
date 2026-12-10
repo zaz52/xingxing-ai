@@ -4,6 +4,7 @@
  * ① 画图：输描述（或点模板填提示词），调本站 /api/image 经喜鹊
  *    网关走 agnes-image-2.5-flash 出真图；尺寸（1:1/9:16/16:9）与
  *    清晰度（标准/2K/4K）分两个选单，组合映射到提供方 11 种 size 写法。
+ *    可上传一张参考图做图生图（提示词为空时按参考图改图）；
  *    可下载、可再画一张。
  * ② 做卡片：输文字、选卡片模板，在浏览器里把卡片渲染出来，
  *    导出 PNG。卡片模板按用途分：小红书图文 / 公众号封面 / 文字卡片。
@@ -19,6 +20,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Download02Icon,
+  ImageUpload01Icon,
   Search01Icon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
@@ -49,9 +51,11 @@ import {
   type CardValues,
 } from '../data/card-templates'
 import { downloadCardPng, downloadDataUrl } from '../lib/card-export'
+import { compressImage } from '../lib/attachments'
 import { uid } from '../lib/chat'
 import {
   ASPECTS,
+  DEFAULT_REFERENCE_PROMPT,
   MAX_IMAGE_HISTORY,
   QUALITIES,
   type Aspect,
@@ -107,7 +111,13 @@ export function ImagePage({
   // 才能在后台继续跑；出图后历史由 App 记，回来能看到结果。
   genTask: ImageGenTask
   imageHistory: HistoryItem[]
-  onStartImageGeneration: (prompt: string, aspect: Aspect, quality: Quality) => void
+  onStartImageGeneration: (
+    prompt: string,
+    aspect: Aspect,
+    quality: Quality,
+    /** 图生图参考图（压缩后的 base64 data URL）；没有时为 null。 */
+    referenceImage?: string | null,
+  ) => void
   onCancelImageGeneration: () => void
   onPushImageHistory: (item: HistoryItem) => void
   onRemoveImageHistory: (id: string) => void
@@ -139,6 +149,24 @@ export function ImagePage({
   // “已取消”提示是本页的瞬时状态：点取消后显示；新生成开始、或切走
   // 再回来（组件重挂载）就没了，回到干净的初始状态。
   const [cancelNotice, setCancelNotice] = useState(false)
+  // 图生图参考图（单张）：dataUrl 是压缩后发给服务端的图（最长边
+  // 1568px、JPEG 0.85，沿用聊天附件的 compressImage），thumbUrl 是
+  // 框里预览用的小图。生成中禁用上传/移除，免得改动正在跑的任务。
+  const [reference, setReference] = useState<{ dataUrl: string; thumbUrl: string } | null>(null)
+  const [refError, setRefError] = useState('')
+  const refInputRef = useRef<HTMLInputElement | null>(null)
+
+  /** 选好参考图文件：按站内图片管线压缩，失败只报原因、不清空旧图。 */
+  async function onReferenceFile(file: File | undefined) {
+    if (!file) return
+    setRefError('')
+    try {
+      const { dataUrl, thumbUrl } = await compressImage(file)
+      setReference({ dataUrl, thumbUrl })
+    } catch (e) {
+      setRefError(e instanceof Error ? e.message : '图片处理失败')
+    }
+  }
 
   // 选单：打开前先量触发器的位置（复用 App.tsx 模型 pill 的做法），
   // 菜单贴着触发器弹：下方空间够就往下弹，不够往上弹；量好位置之前不显示。
@@ -390,23 +418,31 @@ export function ImagePage({
     })
   }, [caseCat, caseQuery])
 
-  /** 点“生成图片”：任务交给 App 跑，本页卸载了也不停。 */
+  /** 点“生成图片”：任务交给 App 跑，本页卸载了也不停。
+   *  提示词为空但有参考图时用默认提示词按参考图改图；
+   *  两者都没有时按钮本身就是禁用的，这里再挡一道。 */
   function startGenerate() {
+    if (genTask.phase === 'generating') return
     const p = prompt.trim()
-    if (!p || genTask.phase === 'generating') return
+    if (!p && !reference) return
     setCancelNotice(false)
-    onStartImageGeneration(p, aspect, quality)
+    onStartImageGeneration(p || DEFAULT_REFERENCE_PROMPT, aspect, quality, reference?.dataUrl ?? null)
   }
 
   // 选单跟上当前任务的设置：切走回来（组件重挂载）或后台出图时，
-  // 选单显示的就是出这张图的尺寸/清晰度，再画一张沿用同一套；
-  // 空闲时不同步，不动用户自己选好的值。
+  // 选单显示的就是出这张图的尺寸/清晰度，参考图缩略图也同步回来，
+  // 再画一张沿用同一套；空闲时不同步，不动用户自己选好的值。
   useEffect(() => {
     if (genTask.phase === 'generating' || genTask.phase === 'done') {
       setAspect(genTask.aspect)
       setQuality(genTask.quality)
+      setReference(
+        genTask.referenceImage
+          ? { dataUrl: genTask.referenceImage, thumbUrl: genTask.referenceImage }
+          : null,
+      )
     }
-  }, [genTask.phase, genTask.aspect, genTask.quality])
+  }, [genTask])
 
   /** 下载生成的真图：data URL 直接下；远程地址先抓成 blob 再下，
    *  抓不到（跨域）时新标签页打开原图。 */
@@ -634,6 +670,58 @@ export function ImagePage({
                 rows={3}
                 className={`${inputCls} resize-y leading-6`}
               />
+              {/* 图生图：上传一张参考图，模型按参考图改图。入口放在输入框
+                  下方，不挤占尺寸/清晰度选单和生成按钮那一行。 */}
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={refInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  aria-label="选择参考图"
+                  data-testid="image-ref-input"
+                  onChange={(e) => {
+                    void onReferenceFile(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+                <GlassButton
+                  size="sm"
+                  icon={<HugeiconsIcon icon={ImageUpload01Icon} />}
+                  iconPosition="start"
+                  disabled={genTask.phase === 'generating'}
+                  data-testid="image-ref-upload"
+                  onClick={() => refInputRef.current?.click()}
+                >
+                  上传参考图
+                </GlassButton>
+                {reference && (
+                  <div className="relative" data-testid="image-ref-thumb-wrap">
+                    <img
+                      src={reference.thumbUrl}
+                      alt="参考图"
+                      data-testid="image-ref-thumb"
+                      className="h-14 w-14 rounded-lg object-cover ring-1 ring-black/10 dark:ring-white/15"
+                    />
+                    <button
+                      type="button"
+                      aria-label="移除参考图"
+                      data-testid="image-ref-remove"
+                      disabled={genTask.phase === 'generating'}
+                      onClick={() => setReference(null)}
+                      className="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} size={12} />
+                    </button>
+                  </div>
+                )}
+                {reference && (
+                  <span data-testid="image-ref-hint" className="text-xs text-neutral-500 dark:text-neutral-400">
+                    将按参考图改图
+                  </span>
+                )}
+              </div>
+              {refError && <p className="text-sm text-red-600 dark:text-red-400">{refError}</p>}
               <div className="flex flex-wrap gap-2">
                 {STYLE_CHIPS.map((c) => (
                   <button key={c.label} type="button" className={chipCls(false)} onClick={() => addChip(c.suffix)}>
@@ -677,7 +765,7 @@ export function ImagePage({
                   className="bg-violet-600 text-white"
                   icon={<HugeiconsIcon icon={SparklesIcon} />}
                   iconPosition="start"
-                  disabled={genTask.phase === 'generating' || !prompt.trim()}
+                  disabled={genTask.phase === 'generating' || (!prompt.trim() && !reference)}
                   data-testid="image-generate"
                   onClick={startGenerate}
                 >
@@ -744,11 +832,12 @@ export function ImagePage({
                         icon={<HugeiconsIcon icon={SparklesIcon} />}
                         iconPosition="start"
                         onClick={() => {
-                          // 再画一张用当前选单的尺寸/清晰度 + 出这张图的提示词。
-                          // （后台出图回来时，选单已由上面的 effect 同步成
+                          // 再画一张用当前选单的尺寸/清晰度 + 出这张图的提示词 +
+                          // 当前参考图（框里刚换的、或后台出图回来同步的同一张）。
+                          // （后台出图回来时，选单与参考图已由上面的 effect 同步成
                           // 这张图的设置，所以沿用的还是同一套。）
                           setCancelNotice(false)
-                          onStartImageGeneration(genTask.prompt, aspect, quality)
+                          onStartImageGeneration(genTask.prompt, aspect, quality, reference?.dataUrl ?? null)
                         }}
                       >
                         再画一张
