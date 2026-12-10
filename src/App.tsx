@@ -1298,7 +1298,11 @@ export default function App() {
                   <button
                     type="button"
                     aria-label={`删除对话 ${s.title}`}
-                    className="shrink-0 cursor-pointer rounded-full p-1 text-neutral-400 opacity-0 hover:bg-black/10 hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-white/10"
+                    data-testid={`delete-session-${s.id}`}
+                    // 触屏没有 hover，hover 才显示的删除按钮在手机上永远看不见：
+                    // 粗指针设备上始终显示，并把点击区放大到 40px，桌面细指针保持
+                    // hover 才显示的原行为。
+                    className="shrink-0 cursor-pointer rounded-full p-1 text-neutral-400 opacity-0 hover:bg-black/10 hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:p-2 pointer-coarse:opacity-100 dark:hover:bg-white/10"
                     onClick={() => {
                       setSessions((prev) => prev.filter((x) => x.id !== s.id))
                       if (s.id === activeId) setActiveId(null)
