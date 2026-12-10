@@ -25,6 +25,9 @@
  *   把上游模型展开成可选项（见 expandModels）；展开项的 label 就是
  *   上游模型 id 本身，不再用配置里的 label。拉取失败时回落到
  *   环境变量里写死的那一项，label 用配置里的模型名。
+ *   生图模型不进这个列表（只留给画图页 /api/image）：见
+ *   isImageUpstreamModel——优先看上游给的 kind，没有 kind 时
+ *   按 id 关键词兜底。
  *   同时用同一把 Key 调一次 `${baseUrl}/magpie/quotas?kept=1`
  *   （baseUrl 本身已含 /v1；kept=1 读上次额度读数，不每次问厂商），
  *   每个 provider 只取第一个可用 window 的 remaining / display /
@@ -176,25 +179,67 @@ async function fetchJsonWithTimeout(
   }
 }
 
-/** 上游 /models 的 OpenAI 兼容格式：{ data: [{ id }] }。格式不对返回空数组。 */
-function parseUpstreamModelIds(data: unknown): string[] {
+/** 上游 /models 的一项：OpenAI 兼容格式是 { data: [{ id }] }，
+ *  喜鹊还可能给每项打一个 kind 分类（'image' / 'chat' 这类）。
+ *  kind 有就留着、没有也不影响解析，由调用方按 id 关键词兜底。 */
+type UpstreamModel = {
+  id: string
+  kind?: string
+}
+
+/**
+ * 是不是生图模型（聊天列表要过滤掉、POST 要挡掉，只留给画图页）。
+ * 口径：优先看上游 /models 给的 kind（kind==='image' 就是生图）；
+ * 没有 kind 时按 id 关键词兜底（id 里含 image，如
+ * ai01-teleapi/agnes-image-2.5-flash）。不写死单个模型 id，
+ * 以后喜鹊里再加别的生图模型也能自动过滤。
+ */
+const IMAGE_MODEL_ID_KEYWORDS = ['image', 'agnes-image']
+
+function isImageModelId(id: string): boolean {
+  const lower = id.toLowerCase()
+  return IMAGE_MODEL_ID_KEYWORDS.some((k) => lower.includes(k))
+}
+
+function isImageUpstreamModel(m: UpstreamModel): boolean {
+  if (typeof m.kind === 'string' && m.kind.trim()) {
+    return m.kind.trim().toLowerCase() === 'image'
+  }
+  return isImageModelId(m.id)
+}
+
+/** 上游 /models 的 OpenAI 兼容格式：{ data: [{ id, kind? }] }。格式不对返回空数组。 */
+function parseUpstreamModels(data: unknown): UpstreamModel[] {
   if (typeof data !== 'object' || data === null) return []
   const list = (data as { data?: unknown }).data
   if (!Array.isArray(list)) return []
-  const ids: string[] = []
+  const out: UpstreamModel[] = []
+  const seen = new Set<string>()
   for (const item of list) {
-    if (typeof item === 'object' && item !== null) {
-      const id = (item as { id?: unknown }).id
-      if (typeof id === 'string' && id.trim()) ids.push(id.trim())
-    }
+    if (typeof item !== 'object' || item === null) continue
+    const entry = item as Record<string, unknown>
+    const id = entry.id
+    if (typeof id !== 'string' || !id.trim()) continue
+    const cleanId = id.trim()
+    if (seen.has(cleanId)) continue
+    seen.add(cleanId)
+    const kind = entry.kind
+    out.push({
+      id: cleanId,
+      ...(typeof kind === 'string' && kind.trim()
+        ? { kind: kind.trim() }
+        : {}),
+    })
   }
-  return [...new Set(ids)]
+  return out
 }
 
 /** 用配置里的 Key 调一次上游 /models；任何失败都返回空数组，由调用方回落。 */
-async function fetchUpstreamModelIds(base: ServerModel): Promise<string[]> {
+async function fetchUpstreamModels(
+  base: ServerModel,
+): Promise<UpstreamModel[]> {
   const data = await fetchJsonWithTimeout(`${base.baseUrl}/models`, base.apiKey)
-  return parseUpstreamModelIds(data)
+  return parseUpstreamModels(data)
 }
 
 type ProviderQuota = {
@@ -298,21 +343,38 @@ type ResolvedModel = ServerModel
  * 不再用配置里的 label（配置 label 只作配置校验，不展示）。
  * 拉取失败、超时、格式不对、没返回模型：一律回落到原来那一条
  * 配置项，label 用配置里的模型名。
+ * 生图模型不展开（见 isImageUpstreamModel）：只留给画图页。
  */
 async function expandModels(
   configured: ServerModel[],
 ): Promise<ResolvedModel[]> {
   const out: ResolvedModel[] = []
   for (const base of configured) {
-    const upstreamIds = await fetchUpstreamModelIds(base)
-    if (upstreamIds.length === 0) {
-      out.push({ ...base, label: base.model })
+    const upstream = await fetchUpstreamModels(base)
+    if (upstream.length === 0) {
+      // 回落：配置项本身是生图模型时也不进聊天列表。
+      if (!isImageModelId(base.model)) {
+        out.push({ ...base, label: base.model })
+      }
       continue
+    }
+    // 生图模型不展开：kind 优先、没 kind 按 id 关键词兜底
+    // （见 isImageUpstreamModel），以后加新模型也自动过滤。
+    const kindById = new Map<string, string>()
+    for (const m of upstream) {
+      if (typeof m.kind === 'string' && m.kind.trim()) {
+        kindById.set(m.id, m.kind.trim().toLowerCase())
+      }
+    }
+    const isChatModel = (uid: string): boolean => {
+      const kind = kindById.get(uid)
+      if (kind !== undefined) return kind !== 'image'
+      return !isImageModelId(uid)
     }
     const ordered = [
       base.model,
-      ...upstreamIds.filter((id) => id !== base.model),
-    ]
+      ...upstream.map((m) => m.id).filter((id) => id !== base.model),
+    ].filter(isChatModel)
     for (const uid of ordered) {
       out.push({
         id: `${base.id}:${uid}`,
@@ -1535,6 +1597,15 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     (models.length === 1 ? models[0] : undefined)
   if (!target) {
     return json({ error: 'bad_request', message: '没有这个模型' }, 400)
+  }
+  // 生图模型不接聊天：只留给画图页（/api/image）。用户浏览器里
+  // 存过生图模型选择时，前端 effectiveSelection 会临时走第一个
+  // 聊天模型、不会发到这里；这里是直接调接口的最后一道防线。
+  if (isImageModelId(target.model)) {
+    return json(
+      { error: 'bad_request', message: '该模型是生图模型，请去画图页使用' },
+      400,
+    )
   }
 
   // 联网检索：开关开着才做；免费免 Key，六路（新闻/百科/DDG/爬虫）并行检索。
