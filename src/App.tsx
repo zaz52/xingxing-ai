@@ -1723,12 +1723,12 @@ export default function App() {
     <div
       ref={rootRef}
       style={{ height: 'calc(100dvh - var(--kb-offset, 0px))' }}
-      className="relative w-full overflow-hidden text-neutral-900 dark:text-white"
+      className="relative w-full overflow-hidden bg-white text-neutral-900 dark:bg-transparent dark:text-white"
     >
       <div className="backdrop-scene" aria-hidden>
-        <div className="blob left-[8%] top-[6%] size-72 bg-violet-400/50 dark:bg-violet-600/40" />
-        <div className="blob blob-b right-[10%] top-[12%] size-80 bg-pink-300/50 dark:bg-pink-600/30" />
-        <div className="blob blob-c bottom-[8%] left-[30%] size-96 bg-sky-300/50 dark:bg-sky-600/30" />
+        <div className="blob left-[8%] top-[6%] hidden size-72 bg-violet-400/50 dark:block dark:bg-violet-600/40" />
+        <div className="blob blob-b right-[10%] top-[12%] hidden size-80 bg-pink-300/50 dark:block dark:bg-pink-600/30" />
+        <div className="blob blob-c bottom-[8%] left-[30%] hidden size-96 bg-sky-300/50 dark:block dark:bg-sky-600/30" />
       </div>
 
       {/* 附件的文件选择框只渲染一次（桌面和手机共用同一份对话区，

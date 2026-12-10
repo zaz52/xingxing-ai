@@ -31,18 +31,14 @@ body {
 /* Backdrop the liquid glass bends: plain DOM radial-gradient blobs.
    The kit's snapshot sees radial gradients (it does not see CSS filters,
    masks, rotation or conic gradients), so the blobs are soft by gradient,
-   not by filter. */
+   not by filter.
+   Light mode is plain white (#ffffff): the gradient blobs and the three
+   .blob divs in App.tsx are dark-mode only (hidden there). */
 .backdrop-scene {
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background:
-    radial-gradient(60% 50% at 15% 10%, rgba(167, 139, 250, 0.55), transparent 70%),
-    radial-gradient(55% 45% at 85% 15%, rgba(244, 114, 182, 0.45), transparent 70%),
-    radial-gradient(50% 55% at 80% 85%, rgba(56, 189, 248, 0.45), transparent 70%),
-    radial-gradient(45% 45% at 15% 85%, rgba(251, 191, 36, 0.4), transparent 70%),
-    radial-gradient(40% 40% at 50% 50%, rgba(52, 211, 153, 0.35), transparent 70%),
-    linear-gradient(160deg, #f5f3ff 0%, #fdf2f8 45%, #eff6ff 100%);
+  background: #ffffff;
 }
 
 .dark .backdrop-scene {
