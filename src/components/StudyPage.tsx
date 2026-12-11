@@ -18,6 +18,8 @@ import {
   Copy01Icon,
   Delete02Icon,
   Edit02Icon,
+  File01Icon,
+  Image01Icon,
   Note01Icon,
   PlusSignIcon,
   Quiz01Icon,
@@ -235,7 +237,16 @@ function StudyAssistant({
   const [dragOver, setDragOver] = useState(false)
   const dragCounterRef = useRef(0)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // 传图片的 input：只接受图片，手机上点它会出相册入口；＋号菜单里
+  // 的“图片”点它。原来的混合 input 留给菜单里的“文件”。
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
   const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  // ＋号上传选择菜单：和主聊天同一套做法（图片走相册、文件走混合入口）。
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+  const [plusMenuPos, setPlusMenuPos] = useState<{
+    bottom: number
+    left: number
+  } | null>(null)
   // 模型面板：复用主聊天面板的做法——贴着触发器往上弹、不盖输入框、
   // 不出屏幕，点外面/Esc 收起。
   const [modelPanelOpen, setModelPanelOpen] = useState(false)
@@ -433,6 +444,40 @@ function StudyAssistant({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [modelPanelOpen])
+
+  // ＋号上传选择菜单：量可见的＋号按钮位置，菜单贴着它往上弹（和模型
+  // 面板同一套 fixed 定位做法）；桌面和手机各渲染一个＋号（另一个
+  // display:none），只量可见的那个。
+  const measureStudyPlusMenu = () => {
+    const btn = Array.from(
+      document.querySelectorAll('button[data-testid="study-attach-add"]'),
+    ).find((b) => {
+      const r = (b as HTMLElement).getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }) as HTMLElement | undefined
+    if (!btn) return null
+    const rect = btn.getBoundingClientRect()
+    return {
+      bottom: window.innerHeight - rect.top + 8,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 200)),
+    }
+  }
+  const toggleStudyPlusMenu = () => {
+    if (!plusMenuOpen) {
+      const pos = measureStudyPlusMenu()
+      if (pos) setPlusMenuPos(pos)
+    }
+    setPlusMenuOpen((v) => !v)
+  }
+
+  useEffect(() => {
+    if (!plusMenuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlusMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [plusMenuOpen])
 
   // 面板打开期间跟随窗口大小变化重算位置。useLayoutEffect 在绘制前跑，
   // 面板不会先出现在错误位置再跳过去；量好位置之前面板不显示。
@@ -781,9 +826,11 @@ function StudyAssistant({
             className="shrink-0 !px-0 w-8"
             icon={<HugeiconsIcon icon={PlusSignIcon} />}
             aria-label="添加附件"
+            aria-expanded={plusMenuOpen}
+            aria-haspopup="menu"
             title="添加附件"
             disabled={sending}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={toggleStudyPlusMenu}
             data-testid="study-attach-add"
           >
             <span className="sr-only">添加附件</span>
@@ -865,6 +912,21 @@ function StudyAssistant({
           e.target.value = ''
         }}
       />
+      {/* 传图片的 input：只接受图片，手机上点它会出相册入口；＋号菜单里
+          的“图片”点它。原来的混合 input 留给菜单里的“文件”。 */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        aria-label="选择要上传的图片"
+        className="hidden"
+        data-testid="study-image-input"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          e.target.value = ''
+        }}
+      />
       <input
         ref={cameraInputRef}
         type="file"
@@ -878,6 +940,77 @@ function StudyAssistant({
           e.target.value = ''
         }}
       />
+
+      {/* ＋号上传选择菜单：贴着＋号往上弹（和模型面板同一套 fixed 定位），
+          点外面/Esc 收起；“图片”走 image-only input（手机出相册），
+          “文件”走原来那个图片+文本混合 input。 */}
+      {plusMenuOpen && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="关闭上传选择"
+            className="absolute inset-0 cursor-pointer"
+            onClick={() => setPlusMenuOpen(false)}
+          />
+          <div
+            role="menu"
+            aria-label="选择上传内容"
+            className="absolute"
+            style={
+              plusMenuPos
+                ? { bottom: plusMenuPos.bottom, left: plusMenuPos.left, width: 192 }
+                : { bottom: 120, left: 8, width: 192 }
+            }
+          >
+            <GlassCard live className="p-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="上传图片"
+                onClick={() => {
+                  setPlusMenuOpen(false)
+                  imageInputRef.current?.click()
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                  <HugeiconsIcon icon={Image01Icon} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-neutral-900 dark:text-white">
+                    图片
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    从相册选择
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="上传文件"
+                onClick={() => {
+                  setPlusMenuOpen(false)
+                  fileInputRef.current?.click()
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                  <HugeiconsIcon icon={File01Icon} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-neutral-900 dark:text-white">
+                    文件
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    图片、.txt、.md 文档
+                  </span>
+                </span>
+              </button>
+            </GlassCard>
+          </div>
+        </div>
+      )}
 
       {/* 模型下拉面板：点输入卡片工具栏里的模型 pill 拉出，往上弹，
           列服务端配好的模型；切模型只改全局选择，主聊天同步用。 */}

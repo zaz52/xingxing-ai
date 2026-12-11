@@ -14,8 +14,10 @@ import {
   Delete02Icon,
   Download02Icon,
   Edit02Icon,
+  File01Icon,
   Globe02Icon,
   GraduationCapIcon,
+  Image01Icon,
   Menu01Icon,
   Mic01Icon,
   PlusSignIcon,
@@ -358,6 +360,15 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
   const [modelPanelOpen, setModelPanelOpen] = useState(false)
+  // ＋号上传选择菜单：点＋号先给两个入口——“图片”走 image-only 的
+  // input（手机上出相册入口），“文件”走原来那个图片+文本混合 input。
+  // 混合 accept 里有 .txt/.md，iOS 见到就直接走文件选择器（文件夹），
+  // 不给相册入口，这就是之前“传图片打开的是文件夹”的根因。
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+  const [plusMenuPos, setPlusMenuPos] = useState<{
+    bottom: number
+    left: number
+  } | null>(null)
   // 面板里的模型列表是否展开：默认只显示当前模型行 + 思考等级滑块，
   // 点当前模型行才展开列表（见图一/图二）。
   const [listExpanded, setListExpanded] = useState(false)
@@ -416,7 +427,7 @@ export default function App() {
     inputRef.current = input
   }, [input])
   // 聊天输入框自适应高度：字一多自动长高，到 200px 封顶后框内滚动；
-  // 内容清空/发送后缩回两行。桌面和手机各挂载一份对话区（chatArea
+  // 内容清空/发送后缩回一行。桌面和手机各挂载一份对话区（chatArea
   // 用了两次），两个 textarea 都要量；藏起来的那份量不到，跳过，
   // 窗口尺寸变化时 resize 事件再量。
   const INPUT_MAX_HEIGHT = 200
@@ -547,6 +558,9 @@ export default function App() {
     copiedTimerRef.current = window.setTimeout(() => setCopiedId(''), 1500)
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // 传图片的 input：只接受图片，手机上点它会出相册入口；＋号菜单里
+  // 的“图片”点它。原来的混合 input 留给菜单里的“文件”。
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
   // 拍照的 input：capture="environment" 让手机点开就是后置摄像头；
   // 电脑上 capture 会被忽略，退回普通文件选择，这是正常行为。
   const cameraInputRef = useRef<HTMLInputElement | null>(null)
@@ -785,6 +799,41 @@ export default function App() {
     }
     setModelPanelOpen((v) => !v)
   }
+
+  // ＋号上传选择菜单：量可见的＋号按钮位置，菜单贴着它往上弹（和模型
+  // 面板同一套 fixed 定位做法）；菜单宽 192px，左缘贴按钮、右缘出屏
+  // 时往左收。桌面和手机各渲染一个＋号（另一个 display:none），只量
+  // 可见的那个。
+  const measurePlusMenu = () => {
+    const btn = Array.from(
+      document.querySelectorAll('button[aria-label="添加附件"]'),
+    ).find((b) => {
+      const r = (b as HTMLElement).getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }) as HTMLElement | undefined
+    if (!btn) return null
+    const rect = btn.getBoundingClientRect()
+    return {
+      bottom: window.innerHeight - rect.top + 8,
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 200)),
+    }
+  }
+  const togglePlusMenu = () => {
+    if (!plusMenuOpen) {
+      const pos = measurePlusMenu()
+      if (pos) setPlusMenuPos(pos)
+    }
+    setPlusMenuOpen((v) => !v)
+  }
+
+  useEffect(() => {
+    if (!plusMenuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlusMenuOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [plusMenuOpen])
 
   // 面板打开期间跟随窗口大小变化重算位置。useLayoutEffect 在绘制前跑，
   // 面板不会先出现在错误位置再跳过去；量好位置之前面板不显示。
@@ -1606,9 +1655,25 @@ export default function App() {
             </div>
           )}
           <GlassCard live className="p-2">
-            {/* 工具栏：最左是模型 pill（点开模型面板），后面是联网、附件、
-                拍照、播报，小号幽灵按钮，左对齐 */}
-            <div className="mb-2 flex items-center gap-1.5 px-1 pt-1">
+            {/* Muse 式输入框：输入在上、工具行在下；源码里两行保持
+                工具行在前、输入行在后，用 order 调换视觉顺序，少挪代码 */}
+            <div className="flex flex-col">
+            {/* 底部工具行：左边 ＋号 + 模型 pill + 联网 + 拍照 + 播报，
+                右边麦克风 + 发送 */}
+            <div className="order-2 mt-1 flex items-center gap-1 px-1">
+              <GlassButton
+                size="sm"
+                className="shrink-0 !px-0 w-8"
+                icon={<HugeiconsIcon icon={PlusSignIcon} />}
+                aria-label="添加附件"
+                aria-expanded={plusMenuOpen}
+                aria-haspopup="menu"
+                title="添加附件"
+                disabled={sending}
+                onClick={togglePlusMenu}
+              >
+                <span className="sr-only">添加附件</span>
+              </GlassButton>
               {modelTrigger}
               <GlassButton
                 size="sm"
@@ -1622,17 +1687,6 @@ export default function App() {
                 onClick={toggleSearch}
               >
                 <span className="sr-only">联网搜索</span>
-              </GlassButton>
-              <GlassButton
-                size="sm"
-                className="shrink-0 !px-0 w-8"
-                icon={<HugeiconsIcon icon={PlusSignIcon} />}
-                aria-label="添加附件"
-                title="添加附件"
-                disabled={sending}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <span className="sr-only">添加附件</span>
               </GlassButton>
               <GlassButton
                 size="sm"
@@ -1673,9 +1727,50 @@ export default function App() {
               >
                 <span className="sr-only">语音播报</span>
               </GlassButton>
+              <span className="ml-auto flex items-center gap-1.5">
+                <GlassButton
+                  size="md"
+                  material={listening ? 'tinted' : 'clear'}
+                  className={`shrink-0 !px-0 w-10 ${listening ? 'bg-[#dc2626] text-white animate-pulse' : ''}`}
+                  icon={<HugeiconsIcon icon={Mic01Icon} />}
+                  aria-label="语音输入"
+                  aria-pressed={listening}
+                  title={listening ? '正在聆听，点一下停止' : '语音输入'}
+                  disabled={sending}
+                  onClick={toggleListening}
+                >
+                  <span className="sr-only">语音输入</span>
+                </GlassButton>
+                {sending ? (
+                  <GlassButton
+                    size="md"
+                    material="tinted"
+                    className="shrink-0 !px-0 w-10 bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
+                    icon={<HugeiconsIcon icon={Cancel01Icon} />}
+                    aria-label="停止"
+                    title="停止"
+                    onClick={stopGenerating}
+                  >
+                    <span className="sr-only">停止</span>
+                  </GlassButton>
+                ) : (
+                  <GlassButton
+                    size="md"
+                    material="tinted"
+                    className="shrink-0 !px-0 w-10 bg-violet-600 text-white"
+                    icon={<HugeiconsIcon icon={ArrowUp02Icon} />}
+                    aria-label="发送"
+                    title="发送"
+                    disabled={!input.trim() && attachments.length === 0}
+                    onClick={() => void send(input)}
+                  >
+                    <span className="sr-only">发送</span>
+                  </GlassButton>
+                )}
+              </span>
             </div>
-            {/* 主输入行：输入框 + 麦克风 + 发送，留足间距 */}
-            <div className="flex items-end gap-3 px-1 pb-1">
+            {/* 输入行：输入框（默认一行），字多自动长高；按钮都在下面工具行 */}
+            <div className="order-1 px-1 pb-1">
               <textarea
                 ref={registerChatInputEl}
                 value={input}
@@ -1710,48 +1805,10 @@ export default function App() {
                     : '输入消息，Enter 发送，Shift+Enter 换行'
                 }
                 aria-label="输入消息"
-                rows={2}
-                className="nice-scroll min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-[15px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-white"
+                rows={1}
+                className="nice-scroll block w-full resize-none bg-transparent px-3 py-2 text-[15px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-white"
               />
-              <GlassButton
-                size="lg"
-                material={listening ? 'tinted' : 'clear'}
-                className={`shrink-0 !px-0 w-12 ${listening ? 'bg-[#dc2626] text-white animate-pulse' : ''}`}
-                icon={<HugeiconsIcon icon={Mic01Icon} />}
-                aria-label="语音输入"
-                aria-pressed={listening}
-                title={listening ? '正在聆听，点一下停止' : '语音输入'}
-                disabled={sending}
-                onClick={toggleListening}
-              >
-                <span className="sr-only">语音输入</span>
-              </GlassButton>
-              {sending ? (
-                <GlassButton
-                  size="lg"
-                  material="tinted"
-                  className="shrink-0 !px-0 w-12 bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
-                  icon={<HugeiconsIcon icon={Cancel01Icon} />}
-                  aria-label="停止"
-                  title="停止"
-                  onClick={stopGenerating}
-                >
-                  <span className="sr-only">停止</span>
-                </GlassButton>
-              ) : (
-                <GlassButton
-                  size="lg"
-                  material="tinted"
-                  className="shrink-0 !px-0 w-12 bg-violet-600 text-white"
-                  icon={<HugeiconsIcon icon={ArrowUp02Icon} />}
-                  aria-label="发送"
-                  title="发送"
-                  disabled={!input.trim() && attachments.length === 0}
-                  onClick={() => void send(input)}
-                >
-                  <span className="sr-only">发送</span>
-                </GlassButton>
-              )}
+            </div>
             </div>
           </GlassCard>
           <p className="mt-2 text-center text-xs text-neutral-500 dark:text-neutral-400">
@@ -1795,6 +1852,21 @@ export default function App() {
         onChange={(e) => {
           void addFiles(e.target.files ?? [])
           // 同一个文件下次还能再选
+          e.target.value = ''
+        }}
+      />
+      {/* 传图片的 input：只接受图片，手机上点它会出相册入口；＋号菜单里
+          的“图片”点它。原来的混合 input 留给菜单里的“文件”。 */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        aria-label="选择要上传的图片"
+        className="hidden"
+        onChange={(e) => {
+          void addFiles(e.target.files ?? [])
+          // 同一张图片下次还能再选
           e.target.value = ''
         }}
       />
@@ -1909,6 +1981,77 @@ export default function App() {
 
       {/* 模型下拉面板：点输入卡片工具栏里的模型 pill 拉出，往上弹，
           列服务端配好的模型 */}
+      {/* ＋号上传选择菜单：贴着＋号往上弹（和模型面板同一套 fixed 定位），
+          点外面/Esc 收起；“图片”走 image-only input（手机出相册），
+          “文件”走原来那个图片+文本混合 input。 */}
+      {plusMenuOpen && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="关闭上传选择"
+            className="absolute inset-0 cursor-pointer"
+            onClick={() => setPlusMenuOpen(false)}
+          />
+          <div
+            role="menu"
+            aria-label="选择上传内容"
+            className="absolute"
+            style={
+              plusMenuPos
+                ? { bottom: plusMenuPos.bottom, left: plusMenuPos.left, width: 192 }
+                : { bottom: 120, left: 8, width: 192 }
+            }
+          >
+            <GlassCard live className="p-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="上传图片"
+                onClick={() => {
+                  setPlusMenuOpen(false)
+                  imageInputRef.current?.click()
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                  <HugeiconsIcon icon={Image01Icon} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-neutral-900 dark:text-white">
+                    图片
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    从相册选择
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="上传文件"
+                onClick={() => {
+                  setPlusMenuOpen(false)
+                  fileInputRef.current?.click()
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left outline-none hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-[#3291FF] dark:hover:bg-white/10"
+              >
+                <span className="flex size-6 shrink-0 items-center justify-center text-violet-600 dark:text-violet-300">
+                  <HugeiconsIcon icon={File01Icon} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-neutral-900 dark:text-white">
+                    文件
+                  </span>
+                  <span className="block text-xs text-neutral-500 dark:text-neutral-400">
+                    图片、.txt、.md 文档
+                  </span>
+                </span>
+              </button>
+            </GlassCard>
+          </div>
+        </div>
+      )}
+
       {modelPanelOpen && serverReady && effectiveSelection && (
         <div className="fixed inset-0 z-50">
           <button
